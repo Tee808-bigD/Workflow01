@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import ReactFlow, {
   useNodesState,
   useEdgesState,
@@ -156,8 +156,19 @@ export default function AgentDAGView({ events }) {
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
 
+  // Only recompute graph statuses when agent_status events change;
+  // synthesis_token / thinking events must NOT re-render the DAG.
+  const statusKey = useMemo(() => {
+    if (!events || events.length === 0) return '';
+    return events
+      .filter((e) => (e._type || 'message') === 'agent_status' && e.agent && e.status)
+      .map((e) => `${e.agent}:${e.status}`)
+      .join('|');
+  }, [events]);
+
   useEffect(() => {
     if (!events || events.length === 0) return;
+    if (!statusKey) return;
 
     const statusMap = {};
 
@@ -219,7 +230,7 @@ export default function AgentDAGView({ events }) {
         };
       })
     );
-  }, [events, setNodes, setEdges]);
+  }, [statusKey, setNodes, setEdges]);
 
   const onConnect = useCallback((params) => setEdges((eds) => addEdge(params, eds)), [setEdges]);
 

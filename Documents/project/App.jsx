@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import { useSwarmOrchestrator } from "./src/hooks/useSwarmOrchestrator";
 import AgentDAGView from "./src/components/AgentDAGView.jsx";
 import TracePanel from "./src/components/TracePanel.jsx";
 import MetricsPanel from "./src/components/MetricsPanel.jsx";

@@ -8,3 +8,9 @@
   to = "/.netlify/functions/swarm"
   status = 200
   force = true
+
+[[redirects]]
+  from = "/api/step"
+  to = "/.netlify/functions/step"
+  status = 200
+  force = true

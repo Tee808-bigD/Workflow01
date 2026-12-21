@@ -7,7 +7,8 @@ const AGENT_COLORS = {
   system: '#888',
 };
 
-function getStatusIcon(status) {
+function getStatusIcon(status, eventType) {
+  if (eventType === 'retry') return '↻';
   if (status === 'running') return '▶';
   if (status === 'done') return '✓';
   if (status === 'error') return '✗';
@@ -53,14 +54,16 @@ export default function TracePanel({ events, isOpen }) {
       }
 
       const color = AGENT_COLORS[agent.toLowerCase()] || '#888';
-      const icon = getStatusIcon(event.status);
+      const icon = getStatusIcon(event.status, eventType);
 
+      const lineIcon = eventType === 'retry' ? '↻' : icon;
+      const lineColor = eventType === 'retry' ? '#f59e0b' : color;
       newLines.push({
         key: `${agent}-${eventType}-${i}`,
-        icon,
+        icon: lineIcon,
         agent,
         message: text,
-        color,
+        color: lineColor,
         status: event.status,
         eventType,
       });
@@ -84,22 +87,19 @@ export default function TracePanel({ events, isOpen }) {
   return (
     <div
       style={{
-        position: 'fixed',
-        right: 24,
-        top: 100,
-        width: isOpen ? 380 : 0,
-        height: 'calc(100vh - 200px)',
+        width: isOpen ? '100%' : 0,
+        maxWidth: 380,
+        minHeight: 240,
         background: '#0a0a15',
         border: '1px solid #1e1e30',
         borderRadius: 12,
         overflow: 'hidden',
-        transition: 'width 0.3s ease',
         display: 'flex',
         flexDirection: 'column',
-        zIndex: 1000,
+        position: 'relative',
       }}
     >
-      {/* Header */}
+              {/* Header */}
       <div
         style={{
           padding: '16px 20px',
@@ -115,7 +115,7 @@ export default function TracePanel({ events, isOpen }) {
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span style={{ fontSize: 9, color: '#555', fontFamily: "'Space Mono', monospace" }}>
-            {lines.length} lines
+            {lines.length} live events
           </span>
         </div>
       </div>
@@ -123,6 +123,8 @@ export default function TracePanel({ events, isOpen }) {
       {/* Scrollable trace content */}
       <div
         ref={containerRef}
+        aria-live="polite"
+        aria-label="Agent trace output"
         style={{
           flex: 1,
           overflow: 'auto',
