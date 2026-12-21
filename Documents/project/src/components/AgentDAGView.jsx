@@ -125,7 +125,23 @@ export default function AgentDAGView({ events }) {
     const statusMap = {};
 
     events.forEach((event) => {
-      if (event.agent && event.status) {
+      const type = event._type || 'message';
+      if (type === 'agent_status' && event.agent && event.status) {
+        // Map agent names: planner, researcher_1, etc.
+        const agentName = event.agent;
+        if (agentName === 'planner') {
+          statusMap.Planner = event.status;
+        } else if (agentName.startsWith('researcher')) {
+          // Track individual researcher statuses
+          statusMap[`Researcher_${agentName.split('_')[1]}`] = event.status;
+          // Also set generic Researcher status (use latest)
+          statusMap.Researcher = event.status;
+        } else if (agentName === 'synthesizer') {
+          statusMap.Synthesizer = event.status;
+        }
+      }
+      // Also handle legacy format (agent + status directly)
+      if (event.agent && event.status && !event._type) {
         statusMap[event.agent] = event.status;
       }
     });
@@ -137,7 +153,9 @@ export default function AgentDAGView({ events }) {
         if (node.id === 'planner') {
           newStatus = statusMap.Planner || 'idle';
         } else if (node.id.startsWith('researcher')) {
-          newStatus = statusMap.Researcher || 'idle';
+          // Map researcher1 -> Researcher_1, etc.
+          const researcherNum = node.id.replace('researcher', '');
+          newStatus = statusMap[`Researcher_${researcherNum}`] || statusMap.Researcher || 'idle';
         } else if (node.id === 'synthesizer') {
           newStatus = statusMap.Synthesizer || 'idle';
         }

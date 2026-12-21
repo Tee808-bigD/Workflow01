@@ -3,7 +3,7 @@ import AgentDAGView from "./src/components/AgentDAGView.jsx";
 import TracePanel from "./src/components/TracePanel.jsx";
 import MetricsPanel from "./src/components/MetricsPanel.jsx";
 
-const WS_URL = import.meta.env.VITE_WS_URL || "ws://localhost:8000/ws/research";
+const API_URL = import.meta.env.VITE_API_URL || "/api/swarm";
 
 const AGENTS = [
   {
@@ -252,17 +252,19 @@ export default function App() {
   const [metrics, setMetrics] = useState(null);
   const [isPaused, setIsPaused] = useState(false);
   const [editedSubtasks, setEditedSubtasks] = useState([]);
-  const wsRef = useRef(null);
+  const [synthesisText, setSynthesisText] = useState("");
+  const [thinkingText, setThinkingText] = useState("");
+  const abortRef = useRef(null);
 
   useEffect(() => {
     return () => {
-      if (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN) {
-        wsRef.current.close();
+      if (abortRef.current) {
+        abortRef.current.abort();
       }
     };
   }, []);
 
-  const handleRun = useCallback(() => {
+  const handleRun = useCallback(async () => {
     if (!question.trim() || isRunning) return;
 
     setEvents([]);
@@ -273,76 +275,98 @@ export default function App() {
     setMetrics(null);
     setIsPaused(false);
     setEditedSubtasks([]);
+    setSynthesisText("");
+    setThinkingText("");
 
-    const ws = new WebSocket(WS_URL);
-    wsRef.current = ws;
+    try {
+      const res = await fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: question.trim() }),
+      });
 
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ question: question.trim() }));
-    };
+      if (!res.body) throw new Error("No response body");
 
-        ws.onmessage = (msg) => {
-      const event = JSON.parse(msg.data);
-      setEvents((prev) => [...prev, event]);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
 
-      if (event.agent !== "system") {
-        setAgentStates((prev) => ({
-          ...prev,
-          [event.agent]: {
-            status: event.status,
-            message: event.message,
-            subtaskId: event.subtask_id,
-          },
-        }));
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() || "";
+
+        for (const part of parts) {
+          let event = "message";
+          let dataLine = "";
+          for (const line of part.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+          }
+          if (!dataLine) continue;
+
+          let payload;
+          try {
+            payload = JSON.parse(dataLine);
+          } catch {
+            continue;
+          }
+
+          const rawEvent = { ...payload, _type: event };
+          setEvents((prev) => [...prev, rawEvent]);
+
+          if (event === "agent_status") {
+            setAgentStates((prev) => ({
+              ...prev,
+              [payload.agent]: {
+                status: payload.status,
+                subtasks: payload.subtasks,
+                latencyMs: payload.latencyMs,
+              },
+            }));
+          }
+
+          if (event === "thinking") {
+            setThinkingText(payload.text || "");
+          }
+
+          if (event === "synthesis_token") {
+            setSynthesisText((prev) => prev + (payload.token || ""));
+          }
+
+          if (event === "metrics") {
+            setMetrics({
+              totalLatencyMs: payload.totalLatencyMs,
+              totalTokens: payload.totalTokens,
+              estimatedCostUsd: payload.estimatedCostUsd,
+              perAgentLatencyMs: payload.perAgentLatencyMs,
+            });
+          }
+
+          if (event === "error") {
+            setErrorMessage(payload.message || "An error occurred");
+            setIsRunning(false);
+            setIsComplete(false);
+            return;
+          }
+
+          if (event === "done") {
+            setIsRunning(false);
+            setIsComplete(true);
+          }
+        }
       }
-
-      if (event.agent === "system" && event.status === "metrics") {
-        setMetrics(event.data || null);
-      }
-
-      if (event.agent === "system" && event.status === "pause") {
-        setIsPaused(true);
-        setEditedSubtasks(event.data?.subtasks || []);
-        setIsRunning(false);
-      }
-
-      if (event.agent === "system" && event.status === "error") {
-        setErrorMessage(event.message || "The backend reported an error.");
-        setIsRunning(false);
-        setIsComplete(false);
-        return;
-      }
-
-      if (event.status === "complete") {
-        setIsRunning(false);
-        setIsComplete(true);
-      }
-    };
-
-    ws.onerror = () => {
-      setErrorMessage(
-        "Could not connect to the backend WebSocket. Make sure the FastAPI server is running on ws://localhost:8000/ws/research."
-      );
+    } catch (err) {
+      setErrorMessage(err.message || "Failed to connect to the swarm backend.");
       setIsRunning(false);
       setIsComplete(false);
-    };
+    }
+  }, [question, isRunning]);
 
-    ws.onclose = (event) => {
-      if (!isComplete && !errorMessage && event.code !== 1000) {
-        setErrorMessage("The connection closed before the research run finished.");
-      }
-      setIsRunning(false);
-    };
-  }, [question, isRunning, isComplete, errorMessage]);
+  const handleContinue = useCallback(() => {}, []);
 
-  const handleContinue = useCallback(() => {
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-    setIsPaused(false);
-    setIsRunning(true);
-    wsRef.current.send(
-      JSON.stringify({ action: "continue", subtasks: editedSubtasks })
-    );
-  }, [editedSubtasks]);
 
   return (
     <>
@@ -530,16 +554,18 @@ export default function App() {
         </div>
 
         {/* Live DAG - always visible */}
+        {/* Live DAG */}
+        <AgentDAGView events={events} />
 
-        {/* HITL Panel - Edit Sub-tasks */}
-        {isPaused && (
+        {/* Thinking block (collapsible) */}
+        {thinkingText && (
           <div
             style={{
               marginTop: 24,
-              background: "#0a0a15",
-              border: "1px solid #00d4ff44",
+              background: "#0d0d18",
+              border: "1px solid #1e1e30",
               borderRadius: 12,
-              padding: "20px 24px",
+              padding: "16px 20px",
               animation: "fade-up 0.4s ease",
             }}
           >
@@ -549,94 +575,65 @@ export default function App() {
                 fontSize: 11,
                 color: "#00d4ff",
                 letterSpacing: "0.1em",
-                marginBottom: 16,
+                marginBottom: 12,
               }}
             >
-              ✋ HUMAN-IN-THE-LOOP — REVIEW SUB-TASKS
+              PLANNER REASONING (chain-of-thought)
             </div>
             <div
               style={{
                 fontFamily: "'Space Mono', monospace",
                 fontSize: 10,
-                color: "#666",
-                marginBottom: 16,
-                lineHeight: 1.6,
+                color: "#888",
+                lineHeight: 1.7,
+                whiteSpace: "pre-wrap",
+                maxHeight: 200,
+                overflow: "auto",
               }}
             >
-              Edit the sub-tasks before launching the Researchers. Click Continue when ready.
-            </div>
-            {editedSubtasks.map((subtask, i) => (
-              <div
-                key={subtask.id || i}
-                style={{
-                  display: "flex",
-                  gap: 12,
-                  marginBottom: 12,
-                  alignItems: "flex-start",
-                }}
-              >
-                <span
-                  style={{
-                    fontFamily: "'Space Mono', monospace",
-                    fontSize: 10,
-                    color: "#00d4ff",
-                    minWidth: 20,
-                    paddingTop: 10,
-                  }}
-                >
-                  {subtask.id}.
-                </span>
-                <textarea
-                  value={subtask.query}
-                  onChange={(e) => {
-                    const updated = [...editedSubtasks];
-                    updated[i] = { ...updated[i], query: e.target.value };
-                    setEditedSubtasks(updated);
-                  }}
-                  rows={2}
-                  style={{
-                    flex: 1,
-                    background: "#05050d",
-                    border: "1px solid #1e1e30",
-                    borderRadius: 8,
-                    padding: "8px 12px",
-                    fontFamily: "'Space Mono', monospace",
-                    fontSize: 11,
-                    color: "#ccc",
-                    resize: "vertical",
-                    lineHeight: 1.6,
-                  }}
-                />
-              </div>
-            ))}
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "flex-end",
-                marginTop: 16,
-              }}
-            >
-              <button
-                onClick={handleContinue}
-                style={{
-                  background: "#00d4ff",
-                  color: "#000",
-                  border: "none",
-                  borderRadius: 8,
-                  padding: "10px 24px",
-                  fontFamily: "'Space Mono', monospace",
-                  fontSize: 11,
-                  fontWeight: 700,
-                  letterSpacing: "0.08em",
-                  cursor: "pointer",
-                  transition: "all 0.2s",
-                }}
-              >
-                CONTINUE →
-              </button>
+              {thinkingText}
             </div>
           </div>
         )}
+
+        {/* Synthesized report (streaming) */}
+        {synthesisText && (
+          <div
+            style={{
+              marginTop: 24,
+              background: "#0d0d18",
+              border: "1px solid #a855f744",
+              borderRadius: 12,
+              padding: "20px 24px",
+              animation: "fade-up 0.5s ease",
+            }}
+          >
+            <div
+              style={{
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 11,
+                color: "#a855f7",
+                letterSpacing: "0.1em",
+                marginBottom: 16,
+              }}
+            >
+              FINAL ANSWER
+            </div>
+            <div
+              style={{
+                fontFamily: "Georgia, serif",
+                fontSize: 14,
+                color: "#ccc",
+                lineHeight: 1.8,
+                whiteSpace: "pre-wrap",
+              }}
+            >
+              {synthesisText}
+            </div>
+          </div>
+        )}
+
+
 
         {errorMessage && (
           <div

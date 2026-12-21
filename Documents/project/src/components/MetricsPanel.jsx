@@ -1,25 +1,16 @@
 import React from 'react';
 
-const STATUS_COLORS = {
-  planner: '#00d4ff',
-  researcher: '#ff6b35',
-  synthesizer: '#a855f7',
-  system: '#888',
-};
-
 export default function MetricsPanel({ metrics }) {
   if (!metrics) return null;
 
-  const plannerLatency = metrics.planner_latency_ms || 0;
+  const totalLatency = metrics.totalLatencyMs || metrics.total_latency_ms || 0;
+  const totalTokens = metrics.totalTokens || metrics.total_tokens || 0;
+  const estimatedCost = metrics.estimatedCostUsd || metrics.estimated_cost_usd || 0;
+  const perAgent = metrics.perAgentLatencyMs || {};
+
+  const plannerLatency = perAgent.planner || metrics.planner_latency_ms || 0;
   const researcherLatencies = metrics.researcher_latencies_ms || [];
-  const synthLatency = metrics.synth_latency_ms || 0;
-  const totalLatency = metrics.total_latency_ms || 0;
-  const p95Latency = metrics.p95_latency_ms || 0;
-  const totalTokens = metrics.total_tokens || 0;
-  const plannerTokens = metrics.planner_tokens || 0;
-  const researcherTokens = metrics.researcher_tokens || 0;
-  const synthTokens = metrics.synth_tokens || 0;
-  const estimatedCost = metrics.estimated_cost_usd || 0;
+  const synthLatency = perAgent.synthesizer || metrics.synth_latency_ms || 0;
 
   const avgResearcherLatency =
     researcherLatencies.length > 0
@@ -30,6 +21,17 @@ export default function MetricsPanel({ metrics }) {
     researcherLatencies.length > 0
       ? Math.max(...researcherLatencies)
       : 0;
+
+  // Build researcher latency from perAgent if available
+  const researcherLatencyValues = Object.entries(perAgent)
+    .filter(([k]) => k.startsWith('researcher'))
+    .map(([, v]) => v);
+  const researcherAvg = researcherLatencyValues.length > 0
+    ? researcherLatencyValues.reduce((a, b) => a + b, 0) / researcherLatencyValues.length
+    : avgResearcherLatency;
+  const researcherMax = researcherLatencyValues.length > 0
+    ? Math.max(...researcherLatencyValues)
+    : maxResearcherLatency;
 
   return (
     <div
@@ -73,16 +75,6 @@ export default function MetricsPanel({ metrics }) {
             }}
           >
             {totalLatency} ms
-          </span>
-          <span
-            style={{
-              fontSize: 9,
-              color: '#666',
-              marginTop: 4,
-              display: 'block',
-            }}
-          >
-            P95: {p95Latency} ms
           </span>
         </div>
 
@@ -130,7 +122,7 @@ export default function MetricsPanel({ metrics }) {
                   flexShrink: 0,
                 }}
               />
-              Researcher: avg {avgResearcherLatency.toFixed(0)} ms (max {maxResearcherLatency} ms)
+              Researcher: avg {researcherAvg.toFixed(0)} ms (max {researcherMax} ms)
             </span>
             <span
               style={{
@@ -162,18 +154,6 @@ export default function MetricsPanel({ metrics }) {
           </span>
           <div style={{ marginTop: 8 }}>
             <span style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 10 }}>
-              <span>Planner:</span>
-              <span>{plannerTokens}</span>
-            </span>
-            <span style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 10 }}>
-              <span>Researcher:</span>
-              <span>{researcherTokens}</span>
-            </span>
-            <span style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 10 }}>
-              <span>Synthesizer:</span>
-              <span>{synthTokens}</span>
-            </span>
-            <span style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 10 }}>
               <span>Total:</span>
               <span>{totalTokens}</span>
             </span>
@@ -186,7 +166,7 @@ export default function MetricsPanel({ metrics }) {
             ESTIMATED COST
           </span>
           <div style={{ marginTop: 8, fontSize: 11, color: '#a855f7' }}>
-            ${estimatedCost}
+            ${Number(estimatedCost).toFixed(4)}
           </div>
         </div>
 

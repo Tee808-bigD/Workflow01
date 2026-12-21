@@ -1,41 +1,76 @@
 import React, { useRef, useEffect, useState } from 'react';
 
 const AGENT_COLORS = {
-  Planner: '#00d4ff',
-  Researcher: '#ff6b35',
-  Synthesizer: '#a855f7',
+  planner: '#00d4ff',
+  researcher: '#ff6b35',
+  synthesizer: '#a855f7',
   system: '#888',
 };
 
-function getIcon(agent, status) {
+function getStatusIcon(status) {
   if (status === 'running') return '▶';
   if (status === 'done') return '✓';
   if (status === 'error') return '✗';
-  if (status === 'trace') return '→';
   return '·';
 }
 
 export default function TracePanel({ events, isOpen }) {
-  const containerRef = useRef(null);
   const [lines, setLines] = useState([]);
+  const [thinkingSections, setThinkingSections] = useState([]);
+  const containerRef = useRef(null);
 
   useEffect(() => {
-    // Build trace lines from events
+    // Build trace lines from events and extract thinking blocks
     const newLines = [];
-    events.forEach((event) => {
-      if (!event.agent || !event.message) return;
-      const color = AGENT_COLORS[event.agent] || '#888';
-      const icon = getIcon(event.agent, event.status);
-      const subtask = event.subtask_id ? ` (task ${event.subtask_id})` : '';
+    let currentThinking = null;
+
+    events.forEach((event, i) => {
+      const eventType = event._type || 'message';
+      const agent = event.agent;
+      const text = event.text || event.message;
+
+      if (!agent || !text) return;
+
+      // Handle thinking events - collect as a block
+      if (eventType === 'thinking') {
+        if (!currentThinking) {
+          currentThinking = {
+            id: `thinking-${i}`,
+            agent,
+            text: text,
+            startIdx: i,
+          };
+        } else {
+          currentThinking.text += ' ' + text;
+        }
+        return;
+      }
+
+      // If we had a thinking block, add it to thinking sections first
+      if (currentThinking && eventType !== 'thinking') {
+        setThinkingSections((prev) => [...prev, currentThinking]);
+        currentThinking = null;
+      }
+
+      const color = AGENT_COLORS[agent.toLowerCase()] || '#888';
+      const icon = getStatusIcon(event.status);
+
       newLines.push({
-        key: `${event.agent}-${event.status}-${event.message}-${event.subtask_id}`,
+        key: `${agent}-${eventType}-${i}`,
         icon,
-        agent: event.agent,
-        message: event.message + subtask,
+        agent,
+        message: text,
         color,
         status: event.status,
+        eventType,
       });
     });
+
+    // Flush any remaining thinking block
+    if (currentThinking) {
+      setThinkingSections((prev) => [...prev, currentThinking]);
+    }
+
     setLines(newLines);
   }, [events]);
 
@@ -112,7 +147,6 @@ export default function TracePanel({ events, isOpen }) {
               display: 'flex',
               alignItems: 'flex-start',
               gap: 8,
-              animation: 'fade-up 0.3s ease',
             }}
           >
             <span
@@ -142,6 +176,40 @@ export default function TracePanel({ events, isOpen }) {
             </div>
           </div>
         ))}
+
+        {/* Collapsible thinking blocks */}
+        {thinkingSections.length > 0 && (
+          <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #1e1e30' }}>
+            <div
+              style={{
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 11,
+                color: '#00d4ff',
+                letterSpacing: '0.08em',
+                marginBottom: 12,
+                cursor: 'pointer',
+              }}
+              onClick={() => {}}
+            >
+              🧠 Planner Chain-of-Thought (+{thinkingSections.length} segments)
+            </div>
+            {thinkingSections.map((section, i) => (
+              <div
+                key={section.id}
+                style={{
+                  marginTop: 8,
+                  fontFamily: "'Space Mono', monospace",
+                  fontSize: 10,
+                  color: '#888',
+                  lineHeight: 1.7,
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
+                <strong>Planner (step {i + 1}):</strong> {section.text}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Footer */}
