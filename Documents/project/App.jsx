@@ -245,219 +245,41 @@ function FindingsPanel({ events }) {
 }
 
 export default function App() {
-  const [question, setQuestion] = useState("");
-  const [events, setEvents] = useState([]);
-  const [agentStates, setAgentStates] = useState({});
-  const [isRunning, setIsRunning] = useState(false);
-  const [isComplete, setIsComplete] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [metrics, setMetrics] = useState(null);
-  const [isPaused, setIsPaused] = useState(false);
-  const [editedSubtasks, setEditedSubtasks] = useState([]);
-  const [synthesisText, setSynthesisText] = useState("");
-  const [thinkingText, setThinkingText] = useState("");
-  const [synthComplete, setSynthComplete] = useState(false);
-
-  const [sources, setSources] = useState([]);
-  const [images, setImages] = useState([]);
-  const [trustScore, setTrustScore] = useState(null);
-  const [trustDiversity, setTrustDiversity] = useState(0);
-  const [echoChamber, setEchoChamber] = useState(false);
-  const [trustDomains, setTrustDomains] = useState([]);
-  const [brainstormAngles, setBrainstormAngles] = useState([]);
-  const [reasoningCollapsed, setReasoningCollapsed] = useState(true);
-  const [verificationBadges, setVerificationBadges] = useState([]);
-  const [sourceDiversityScore, setSourceDiversityScore] = useState(null);
-  const [researchDocument, setResearchDocument] = useState(null);
-  const [activeTab, setActiveTab] = useState("trace");
-  const [exportFormat, setExportFormat] = useState("md");
-
-  const abortRef = useRef(null);
-
-  useEffect(() => {
-    return () => {
-      if (abortRef.current) {
-        abortRef.current.abort();
-      }
-    };
-  }, []);
-
-  const handleRun = useCallback(async () => {
-    if (!question.trim() || isRunning) return;
-
-    setEvents([]);
-    setAgentStates({});
-    setIsComplete(false);
-    setIsRunning(true);
-    setErrorMessage("");
-    setMetrics(null);
-    setIsPaused(false);
-    setEditedSubtasks([]);
-    setSynthesisText("");
-    setThinkingText("");
-    setSynthComplete(false);
-    setSources([]);
-    setImages([]);
-    setTrustScore(null);
-    setBrainstormAngles([]);
-    setReasoningCollapsed(true);
-    setVerificationBadges([]);
-    setSourceDiversityScore(null);
-    setResearchDocument(null);
-    setActiveTab("trace");
-    setTrustDiversity(0);
-    setEchoChamber(false);
-    setTrustDomains([]);
-
-    try {
-      abortRef.current = new AbortController();
-      const res = await fetch(API_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: question.trim() }),
-        signal: abortRef.current.signal,
-      });
-
-      if (!res.ok) {
-        const statusText = res.statusText || "Error";
-        let userMessage = "Failed to connect to the swarm backend.";
-        if (res.status === 401) {
-          userMessage = "Unauthorized: Invalid NVIDIA API key. Check your .env file.";
-        } else if (res.status === 404) {
-          userMessage = "Not found: The API endpoint was not found. Check netlify.toml redirect.";
-        } else if (res.status === 403) {
-          userMessage = "Forbidden: Access denied to the NVIDIA API.";
-        } else if (res.status === 500) {
-          userMessage = "Internal server error. Please try again.";
-        } else {
-          userMessage = "Request failed (" + res.status + ": " + statusText + ").";
-        }
-        throw new Error(userMessage);
-      }
-
-      if (!res.body) throw new Error("No response body");
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split("\n\n");
-        buffer = parts.pop() || "";
-
-        for (const part of parts) {
-          let event = "message";
-          let dataLine = "";
-          for (const line of part.split("\n")) {
-            if (line.startsWith("event:")) event = line.slice(6).trim();
-            if (line.startsWith("data:")) dataLine += line.slice(5).trim();
-          }
-          if (!dataLine) continue;
-
-          let payload;
-          try {
-            payload = JSON.parse(dataLine);
-          } catch {
-            continue;
-          }
-
-          const rawEvent = { ...payload, _type: event };
-          setEvents((prev) => [...prev, rawEvent]);
-
-          // Brainstorm event: display research angles as chips
-          if (event === "brainstorm") {
-            setBrainstormAngles(payload.angles || []);
-          }
-
-          // Image results event
-          if (event === "image_results") {
-            setImages((prev) => {
-              const existing = new Set(prev.map((img) => img.url));
-              const newImages = (payload.images || []).filter((img) => !existing.has(img.url));
-              return [...prev, ...newImages];
-            });
-          }
-
-          // Verification event
-          if (event === "verification") {
-            setVerificationBadges(payload.badges || []);
-            setSourceDiversityScore(payload.sourceDiversityScore);
-            setEchoChamber(payload.echoChamber);
-            setTrustDomains(payload.domains || []);
-            setTrustDiversity(payload.diversity);
-          }
-
-          if (event === "document") {
-            setResearchDocument(payload);
-          }
-
-          if (event === "agent_status") {
-            setAgentStates((prev) => ({
-              ...prev,
-              [payload.agent]: {
-                status: payload.status,
-                subtasks: payload.subtasks,
-                latencyMs: payload.latencyMs,
-              },
-            }));
-          }
-
-          if (event === "thinking") {
-            setThinkingText(payload.text || "");
-          }
-
-          if (event === "synthesis_token") {
-            setSynthesisText((prev) => prev + (payload.token || ""));
-          }
-
-          if (event === "search_results") {
-            setSources((prev) => {
-              const existing = new Set(prev.map((s) => s.url));
-              const newSources = (payload.results || []).filter((s) => !existing.has(s.url));
-              return [...prev, ...newSources];
-            });
-          }
-
-          if (event === "metrics") {
-            setMetrics({
-              totalLatencyMs: payload.totalLatencyMs,
-              totalTokens: payload.totalTokens,
-              estimatedCostUsd: payload.estimatedCostUsd,
-              perAgentLatencyMs: payload.perAgentLatencyMs,
-            });
-          }
-
-          if (event === "error") {
-            setErrorMessage(payload.message || "An error occurred");
-            setIsRunning(false);
-            setIsComplete(false);
-            return;
-          }
-
-          if (event === "done") {
-            setIsRunning(false);
-            setIsComplete(true);
-            setSynthComplete(true);
-          }
-        }
-      }
-        } catch (err) {
-      if (err.name === "AbortError") {
-        setErrorMessage("Run cancelled by user.");
-      } else {
-        setErrorMessage(
-          err.message || "Failed to connect to the swarm backend."
-        );
-      }
-      setIsRunning(false);
-      setIsComplete(false);
-    }
-  }, [question, isRunning]);
+  const orch = useSwarmOrchestrator();
+  const {
+    question, setQuestion,
+    events, setEvents,
+    agentStates, setAgentStates,
+    isRunning, setIsRunning,
+    isComplete, setIsComplete,
+    runPartial, setRunPartial,
+    errorMessage, setErrorMessage,
+    metrics, setMetrics,
+    isPaused, setIsPaused,
+    editedSubtasks, setEditedSubtasks,
+    synthesisText, setSynthesisText,
+    thinkingText, setThinkingText,
+    synthComplete, setSynthComplete,
+    sources, setSources,
+    images, setImages,
+    trustScore, setTrustScore,
+    trustDiversity, setTrustDiversity,
+    echoChamber, setEchoChamber,
+    trustDomains, setTrustDomains,
+    brainstormAngles, setBrainstormAngles,
+    reasoningCollapsed, setReasoningCollapsed,
+    verificationBadges, setVerificationBadges,
+    sourceDiversityScore, setSourceDiversityScore,
+    researchDocument, setResearchDocument,
+    activeTab, setActiveTab,
+    exportFormat, setExportFormat,
+    abortRef,
+    handleRun,
+    handleCancel,
+  } = orch;
 
   const handleContinue = useCallback(() => {}, []);
+
 
   useEffect(() => {
     if (synthComplete) {
@@ -718,9 +540,11 @@ export default function App() {
               </div>
         </div>
 
-        {/* Live DAG - always visible */}
-        {/* Live DAG */}
-        <AgentDAGView events={events} />
+        {/* Live DAG + Agent Trace side-by-side */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 360px", gap: 16, alignItems: "start", marginTop: 24 }}>
+          <AgentDAGView events={events} />
+          <TracePanel events={events} isOpen={true} />
+        </div>
 
         {/* Research Angles panel */}
         {brainstormAngles.length > 0 && (
@@ -1549,11 +1373,6 @@ export default function App() {
           </div>
         )}
 
-                {/* Trace panel */}
-        <TracePanel
-          events={events}
-          isOpen={!!events.length}
-        />
 
         {/* Metrics panel - only show when metrics have data */}
         {metrics && (

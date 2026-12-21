@@ -28,7 +28,7 @@ export default function TracePanel({ events, isOpen }) {
     events.forEach((event, i) => {
       const eventType = event._type || 'message';
       const agent = event.agent;
-      const text = event.text || event.message;
+      const text = event.text || event.message || event.token;
 
       if (!agent || !text) return;
 
@@ -88,7 +88,7 @@ export default function TracePanel({ events, isOpen }) {
     <div
       style={{
         width: isOpen ? '100%' : 0,
-        maxWidth: 380,
+        maxWidth: 360,
         minHeight: 240,
         background: '#0a0a15',
         border: '1px solid #1e1e30',

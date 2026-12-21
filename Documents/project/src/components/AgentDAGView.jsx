@@ -152,7 +152,7 @@ function StatusNode({ data }) {
 
 const nodeTypes = { statusNode: StatusNode };
 
-export default function AgentDAGView({ events }) {
+function AgentDAGView({ events }) {
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
 
@@ -312,3 +312,4 @@ export default function AgentDAGView({ events }) {
     </div>
   );
 }
+export default React.memo(AgentDAGView);

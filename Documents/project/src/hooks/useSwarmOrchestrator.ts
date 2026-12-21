@@ -34,17 +34,46 @@ async function readSSE(res: Response, onEvent: (event: string, payload: any) => 
   }
 }
 
-async function runPool(tasks: (() => Promise<any>)[], limit: number) {
-  const results: any[] = new Array(tasks.length);
-  let i = 0;
-  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
-    while (i < tasks.length) {
-      const idx = i++;
-      results[idx] = await tasks[idx]();
+function sleep(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    if (signal) {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
     }
   });
-  await Promise.all(workers);
-  return results;
+}
+
+class WindowLimiter {
+  private active = 0;
+  private lastStart = 0;
+  private timestamps: number[] = [];
+  constructor(private maxConcurrent = 3, private minGapMs = 350, private maxPerMinute = 30) {}
+
+  async acquire(signal?: AbortSignal) {
+    while (true) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const now = Date.now();
+      this.timestamps = this.timestamps.filter((t) => now - t < 60000);
+      const gapOk = now - this.lastStart >= this.minGapMs;
+      if (this.active < this.maxConcurrent && this.timestamps.length < this.maxPerMinute && gapOk) {
+        this.active += 1;
+        this.lastStart = now;
+        this.timestamps.push(now);
+        return () => {
+          this.active = Math.max(0, this.active - 1);
+        };
+      }
+      await sleep(50, signal);
+    }
+  }
 }
 
 export function useSwarmOrchestrator() {
@@ -75,8 +104,10 @@ export function useSwarmOrchestrator() {
   const [researchDocument, setResearchDocument] = useState<any>(null);
   const [activeTab, setActiveTab] = useState("trace");
   const [exportFormat, setExportFormat] = useState("md");
+  const [deepThinking, setDeepThinking] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const limiterRef = useRef<WindowLimiter>(new WindowLimiter(3, 350, 30));
 
   const resetState = useCallback(() => {
     setEvents([]);
@@ -111,6 +142,70 @@ export function useSwarmOrchestrator() {
     setErrorMessage("Run cancelled by user.");
   }, []);
 
+  const forward = useCallback((event: string, payload: any) => {
+    const raw = { ...payload, _type: event };
+    setEvents((prev) => [...prev, raw]);
+
+    if (event === "brainstorm") setBrainstormAngles(payload.angles || []);
+    if (event === "angles") {
+      const all = payload.angles || [];
+      setBrainstormAngles(all.map((a: any, i: number) => ({ id: i + 1, type: a.type, query: a.query })));
+    }
+    if (event === "image_results") {
+      setImages((prev) => {
+        const existing = new Set(prev.map((img: any) => img.url));
+        const newImages = (payload.images || []).filter((img: any) => !existing.has(img.url));
+        return [...prev, ...newImages];
+      });
+    }
+    if (event === "verification") {
+      setVerificationBadges(payload.badges || []);
+      setSourceDiversityScore(payload.sourceDiversityScore);
+      setEchoChamber(payload.echoChamber);
+      setTrustDomains(payload.domains || []);
+      setTrustDiversity(payload.diversity);
+    }
+    if (event === "document") setResearchDocument(payload);
+    if (event === "agent_status") {
+      setAgentStates((prev: any) => ({
+        ...prev,
+        [payload.agent]: { status: payload.status, subtasks: payload.subtasks, latencyMs: payload.latencyMs },
+      }));
+    }
+    if (event === "thinking") setThinkingText(payload.text || "");
+    if (event === "token") {
+      setEvents((prev) => [...prev, { ...payload, text: payload.token, _type: "token" }]);
+      if (payload.agent === "synthesizer") setSynthesisText((prev) => prev + (payload.token || ""));
+    }
+    if (event === "synthesis_token") setSynthesisText((prev) => prev + (payload.token || ""));
+    if (event === "search_results") {
+      setSources((prev) => {
+        const existing = new Set(prev.map((s: any) => s.url));
+        const newSources = (payload.results || []).filter((s: any) => !existing.has(s.url));
+        return [...prev, ...newSources];
+      });
+    }
+    if (event === "metrics") {
+      setMetrics({
+        totalLatencyMs: payload.totalLatencyMs,
+        totalTokens: payload.totalTokens,
+        estimatedCostUsd: payload.estimatedCostUsd,
+        perAgentLatencyMs: payload.perAgentLatencyMs,
+      });
+      if (payload.trustScore != null) setTrustScore(payload.trustScore);
+    }
+    if (event === "error") {
+      setErrorMessage(payload.message || "An error occurred");
+    }
+    if (event === "done") {
+      setIsRunning(false);
+      setIsComplete(true);
+      setSynthComplete(true);
+      setRunPartial(payload.partial || false);
+      if (payload.trustScore != null) setTrustScore(payload.trustScore);
+    }
+  }, []);
+
   const handleRun = useCallback(async () => {
     if (!question.trim() || isRunning) return;
 
@@ -119,105 +214,14 @@ export function useSwarmOrchestrator() {
 
     abortRef.current = new AbortController();
     const signal = abortRef.current.signal;
-
-    const forward = (event: string, payload: any) => {
-      const raw = { ...payload, _type: event };
-      setEvents((prev) => [...prev, raw]);
-
-      if (event === "brainstorm") setBrainstormAngles(payload.angles || []);
-      if (event === "image_results") {
-        setImages((prev) => {
-          const existing = new Set(prev.map((img: any) => img.url));
-          const newImages = (payload.images || []).filter((img: any) => !existing.has(img.url));
-          return [...prev, ...newImages];
-        });
-      }
-      if (event === "verification") {
-        setVerificationBadges(payload.badges || []);
-        setSourceDiversityScore(payload.sourceDiversityScore);
-        setEchoChamber(payload.echoChamber);
-        setTrustDomains(payload.domains || []);
-        setTrustDiversity(payload.diversity);
-      }
-      if (event === "document") setResearchDocument(payload);
-      if (event === "agent_status") {
-        setAgentStates((prev: any) => ({
-          ...prev,
-          [payload.agent]: { status: payload.status, subtasks: payload.subtasks, latencyMs: payload.latencyMs },
-        }));
-      }
-      if (event === "thinking") setThinkingText(payload.text || "");
-      if (event === "synthesis_token") setSynthesisText((prev) => prev + (payload.token || ""));
-      if (event === "search_results") {
-        setSources((prev) => {
-          const existing = new Set(prev.map((s: any) => s.url));
-          const newSources = (payload.results || []).filter((s: any) => !existing.has(s.url));
-          return [...prev, ...newSources];
-        });
-      }
-      if (event === "metrics") {
-        setMetrics({
-          totalLatencyMs: payload.totalLatencyMs,
-          totalTokens: payload.totalTokens,
-          estimatedCostUsd: payload.estimatedCostUsd,
-          perAgentLatencyMs: payload.perAgentLatencyMs,
-        });
-        if (payload.trustScore != null) setTrustScore(payload.trustScore);
-      }
-      if (event === "error") {
-        setErrorMessage(payload.message || "An error occurred");
-      }
-      if (event === "done") {
-        setIsRunning(false);
-        setIsComplete(true);
-        setSynthComplete(true);
-        setRunPartial(payload.partial || false);
-        if (payload.trustScore != null) setTrustScore(payload.trustScore);
-      }
-    };
+    const limiter = limiterRef.current;
 
     try {
-      // Step 1: brainstorm two chunks in parallel
-      const brainstormResults: { mainstream: any[]; counter: any[] } = { mainstream: [], counter: [] };
-      const runBrainstorm = async (chunk: string) => {
-        const res = await fetch(API_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "brainstorm", payload: { question: question.trim(), chunk } }),
-          signal,
-        });
-        if (!res.ok) throw new Error(`Brainstorm failed (${res.status})`);
-        await readSSE(res, (event, payload) => {
-          if (event === "angles") {
-            const key = chunk === "mainstream" ? "mainstream" : "counter";
-            brainstormResults[key] = payload.angles || [];
-            const all = [...brainstormResults.mainstream, ...brainstormResults.counter];
-            setBrainstormAngles(all.map((a: any, i: number) => ({ id: i + 1, type: a.type, query: a.query })));
-            setEvents((prev) => [...prev, { agent: "planner", text: `Brainstorm ${key === "mainstream" ? 1 : 2}/2 complete`, _type: "trace" }]);
-          }
-          if (event === "retry") forward("retry", payload);
-          if (event === "error") throw new Error(payload.message);
-          if (event === "token") { /* streamed tokens; trace not required */ }
-        }, signal);
-      };
-      await Promise.all([runBrainstorm("mainstream"), runBrainstorm("counter")]);
-
-      const allAngles = [...brainstormResults.mainstream, ...brainstormResults.counter];
-      // pad to 6
-      const ms = allAngles.filter((a: any) => a.type === "mainstream");
-      const al = allAngles.filter((a: any) => a.type === "alternative");
-      while (ms.length < 3) ms.push({ type: "mainstream", query: `${question.trim().slice(0, 60)} mainstream` });
-      while (al.length < 3) al.push({ type: "alternative", query: `${question.trim().slice(0, 60)} counter narrative` });
-      const normalizedAngles = [...ms.slice(0, 3), ...al.slice(0, 3)];
-      setBrainstormAngles(normalizedAngles.map((a: any, i: number) => ({ id: i + 1, type: a.type, query: a.query })));
-      // synthetic brainstorm event for existing UI
-      setEvents((prev) => [...prev, { angles: normalizedAngles.map((a: any, i: number) => ({ id: i + 1, type: a.type, query: a.query })), _type: "brainstorm" }]);
-
-      // Step 2: plan
+      // Step 1: combined plan
       const planRes = await fetch(API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "plan", payload: { angles: normalizedAngles } }),
+        body: JSON.stringify({ action: "plan", payload: { question: question.trim(), deepThinking } }),
         signal,
       });
       if (!planRes.ok) throw new Error(`Plan failed (${planRes.status})`);
@@ -228,36 +232,42 @@ export function useSwarmOrchestrator() {
       }, signal);
 
       if (!subtasks || subtasks.length === 0) {
-        const msA = normalizedAngles.filter((a: any) => a.type === "mainstream");
-        const alA = normalizedAngles.filter((a: any) => a.type === "alternative");
-        subtasks = [0, 1, 2].map((i) => ({ id: i + 1, type: "mixed", query: `${msA[i].query} | ${alA[i].query}`, angles: [msA[i], alA[i]] }));
+        subtasks = [0, 1, 2].map((i) => ({ id: i + 1, type: "mixed", query: `research ${i + 1}`, angles: [{ type: "mainstream", query: question.trim() }, { type: "counter", query: question.trim() }] }));
       }
 
-      // Step 3: research with concurrency 2
-      const researchResults: any[] = [];
-      const tasks = subtasks.map((subtask: any, i: number) => async () => {
-        const res = await fetch(API_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "research", payload: { question: question.trim(), subtask, angles: subtask.angles } }),
-          signal,
-        });
-        if (!res.ok) throw new Error(`Research failed (${res.status})`);
-        let result: any = null;
-        await readSSE(res, (event, payload) => {
-          forward(event, payload);
-          if (event === "research_result") result = payload;
-        }, signal);
-        if (result) researchResults.push(result);
-        return result;
-      });
-      await runPool(tasks, 2);
+      // Step 2: research staggered through limiter
+      const researchResults: any[] = new Array(subtasks.length);
+      const runOne = async (subtask: any, index: number) => {
+        await sleep(index * 350, signal);
+        const release = await limiter.acquire(signal);
+        try {
+          const res = await fetch(API_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "research", payload: { question: question.trim(), subtask, angles: subtask.angles, deepThinking } }),
+            signal,
+          });
+          if (!res.ok) throw new Error(`Research failed (${res.status})`);
+          let result: any = null;
+          await readSSE(res, (event, payload) => {
+            forward(event, payload);
+            if (event === "research_result") result = payload;
+          }, signal);
+          if (result) researchResults[index] = result;
+        } finally {
+          release();
+        }
+      };
 
-      // Step 4: synthesize
+      await Promise.all(subtasks.map((subtask: any, i: number) => runOne(subtask, i)));
+
+      const validResults = researchResults.filter(Boolean);
+
+      // Step 3: synthesize
       const synthRes = await fetch(API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "synthesize", payload: { question: question.trim(), research: researchResults, partial: researchResults.length < subtasks.length } }),
+        body: JSON.stringify({ action: "synthesize", payload: { question: question.trim(), research: validResults, partial: validResults.length < subtasks.length, deepThinking } }),
         signal,
       });
       if (!synthRes.ok) throw new Error(`Synthesize failed (${synthRes.status})`);
@@ -275,7 +285,7 @@ export function useSwarmOrchestrator() {
     } finally {
       setIsRunning(false);
     }
-  }, [question, isRunning, resetState]);
+  }, [question, isRunning, resetState, forward, deepThinking]);
 
   return {
     question, setQuestion,
@@ -304,6 +314,7 @@ export function useSwarmOrchestrator() {
     researchDocument, setResearchDocument,
     activeTab, setActiveTab,
     exportFormat, setExportFormat,
+    deepThinking, setDeepThinking,
     abortRef,
     handleRun,
     handleCancel,
