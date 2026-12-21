@@ -50,25 +50,26 @@ const NODE_STYLE = {
 };
 
 const initialNodes = [
-  { id: 'planner', type: 'statusNode', position: { x: 100, y: 150 }, data: { label: 'Planner', status: 'idle' } },
-  { id: 'researcher1', type: 'statusNode', position: { x: 300, y: 50 }, data: { label: 'Researcher 1', status: 'idle' } },
-  { id: 'researcher2', type: 'statusNode', position: { x: 300, y: 150 }, data: { label: 'Researcher 2', status: 'idle' } },
-  { id: 'researcher3', type: 'statusNode', position: { x: 300, y: 250 }, data: { label: 'Researcher 3', status: 'idle' } },
-  { id: 'synthesizer', type: 'statusNode', position: { x: 500, y: 150 }, data: { label: 'Synthesizer', status: 'idle' } },
+  { id: 'planner', type: 'statusNode', position: { x: 100, y: 150 }, data: { label: 'Planner', status: 'idle', role: 'planner' } },
+  { id: 'researcher1', type: 'statusNode', position: { x: 300, y: 50 }, data: { label: 'Researcher 1', status: 'idle', role: 'researcher' } },
+  { id: 'researcher2', type: 'statusNode', position: { x: 300, y: 150 }, data: { label: 'Researcher 2', status: 'idle', role: 'researcher' } },
+  { id: 'researcher3', type: 'statusNode', position: { x: 300, y: 250 }, data: { label: 'Researcher 3', status: 'idle', role: 'researcher' } },
+  { id: 'synthesizer', type: 'statusNode', position: { x: 500, y: 150 }, data: { label: 'Synthesizer', status: 'idle', role: 'synthesizer' } },
 ];
 
 const initialEdges = [
-  { id: 'e1', source: 'planner', target: 'researcher1', type: 'smoothstep' },
-  { id: 'e2', source: 'planner', target: 'researcher2', type: 'smoothstep' },
-  { id: 'e3', source: 'planner', target: 'researcher3', type: 'smoothstep' },
-  { id: 'e4', source: 'researcher1', target: 'synthesizer', type: 'smoothstep' },
-  { id: 'e5', source: 'researcher2', target: 'synthesizer', type: 'smoothstep' },
-  { id: 'e6', source: 'researcher3', target: 'synthesizer', type: 'smoothstep' },
+  { id: 'e1', source: 'planner', target: 'researcher1', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep' },
+  { id: 'e2', source: 'planner', target: 'researcher2', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep' },
+  { id: 'e3', source: 'planner', target: 'researcher3', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep' },
+  { id: 'e4', source: 'researcher1', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep' },
+  { id: 'e5', source: 'researcher2', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep' },
+  { id: 'e6', source: 'researcher3', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep' },
 ];
 
 function StatusNode({ data }) {
   const colors = STATUS_COLORS[data.status] || STATUS_COLORS.idle;
   const icon = STATUS_ICONS[data.status] || STATUS_ICONS.idle;
+  const role = data.role || 'planner';
 
   return (
     <motion.div
@@ -86,10 +87,20 @@ function StatusNode({ data }) {
         overflow: 'visible',
       }}
     >
-      {/* Source handle (right side) */}
-      <Handle type="source" position={Position.Right} style={{ background: colors.border, width: 8, height: 8 }} />
-      {/* Target handle (left side) */}
-      <Handle type="target" position={Position.Left} style={{ background: colors.border, width: 8, height: 8 }} />
+      {/* Target handle for planner/researcher (left side) */}
+      {(role === 'planner' || role === 'researcher') && role !== 'planner' && (
+        <Handle type="target" position={Position.Left} id="researcher-in" style={{ background: colors.border, width: 8, height: 8 }} />
+      )}
+      {(role === 'synthesizer') && (
+        <Handle type="target" position={Position.Left} id="synthesizer-in" style={{ background: colors.border, width: 8, height: 8 }} />
+      )}
+      {/* Source handle for planner/researcher (right side) */}
+      {(role === 'planner') && (
+        <Handle type="source" position={Position.Right} id="planner-out" style={{ background: colors.border, width: 8, height: 8 }} />
+      )}
+      {(role === 'researcher') && (
+        <Handle type="source" position={Position.Right} id="researcher-out" style={{ background: colors.border, width: 8, height: 8 }} />
+      )}
       {/* Pulse ring when running */}
       {colors.pulse && (
         <motion.div
@@ -168,7 +179,7 @@ export default function AgentDAGView({ events }) {
 
         return {
           ...node,
-          data: { ...node.data, status: newStatus },
+          data: { ...node.data, status: newStatus, role: node.data.role },
         };
       })
     );
@@ -177,7 +188,7 @@ export default function AgentDAGView({ events }) {
   const onConnect = (params) => setEdges((eds) => addEdge(params, eds));
 
   return (
-    <div style={{ width: '100%', height: 400, background: '#0a0a15', borderRadius: 12, padding: 16, border: '1px solid #1e1e30', fontFamily: "'Space Mono', monospace" }}>
+    <div style={{ width: '100%', height: 600, background: '#0a0a15', borderRadius: 12, padding: 16, border: '1px solid #1e1e30', fontFamily: "'Space Mono', monospace" }}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
