@@ -6,6 +6,8 @@ import ReactFlow, {
   Background,
   MiniMap,
   Controls,
+  Handle,
+  Position,
 } from 'reactflow';
 import { motion } from 'framer-motion';
 import 'reactflow/dist/style.css';
@@ -84,6 +86,10 @@ function StatusNode({ data }) {
         overflow: 'visible',
       }}
     >
+      {/* Source handle (right side) */}
+      <Handle type="source" position={Position.Right} style={{ background: colors.border, width: 8, height: 8 }} />
+      {/* Target handle (left side) */}
+      <Handle type="target" position={Position.Left} style={{ background: colors.border, width: 8, height: 8 }} />
       {/* Pulse ring when running */}
       {colors.pulse && (
         <motion.div
@@ -171,7 +177,7 @@ export default function AgentDAGView({ events }) {
   const onConnect = (params) => setEdges((eds) => addEdge(params, eds));
 
   return (
-    <div className="w-full h-[400px] bg-neutral-950 rounded-xl p-4 border border-neutral-800" style={{ fontFamily: "'Space Mono', monospace" }}>
+    <div style={{ width: '100%', height: 400, background: '#0a0a15', borderRadius: 12, padding: 16, border: '1px solid #1e1e30', fontFamily: "'Space Mono', monospace" }}>
       <ReactFlow
         nodes={nodes}
         edges={edges}

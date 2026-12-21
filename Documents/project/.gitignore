@@ -15,3 +15,6 @@ venv/
 test_ws.py
 .DS_Store
 skills-lock.json
+
+# Local Netlify folder
+.netlify
