@@ -1,59 +1,73 @@
-# 🚀 ResearchSwarm — AI Agent Orchestration
+# ResearchSwarm — AI Agent Orchestration
 
-ResearchSwarm is a high-performance, 3-agent research pipeline designed for the Microsoft Build AI Hackathon. It leverages a swarm architecture to break down complex questions, conduct parallel research, and synthesize a comprehensive final answer.
+<!-- GIF placeholder: record a 15-second GIF of the DAG pulsing as agents work and embed here -->
+![Demo GIF](./assets/demo.gif)
 
-## 🏗️ Architecture
+> **Problem:** Complex research questions require decomposing, searching, and synthesizing across multiple sources — a task too large for a single LLM call.
 
-The system uses a linear orchestration pipeline:
-**User Question** $\rightarrow$ **Planner Agent** $\rightarrow$ **Researcher Agent (x3)** $\rightarrow$ **Synthesizer Agent** $\rightarrow$ **React Dashboard**
+ResearchSwarm is a 3-agent research pipeline that breaks a question into sub-tasks, runs parallel web searches, and synthesizes a comprehensive answer — all streamed live to a React dashboard.
 
-- **Planner**: Decomposes the original question into 3 distinct, searchable sub-tasks.
-- **Researcher**: Extracts key facts, figures, and insights (via web search or internal knowledge).
-- **Synthesizer**: Aggregates all findings into a structured, markdown-formatted final response.
+## Architecture
 
-## 🛠️ Tech Stack
+```mermaid
+graph LR
+    A[User Query] --> B[Planner Agent]
+    B --> C[Researcher 1]
+    B --> D[Researcher 2]
+    B --> E[Researcher 3]
+    C --> F[Synthesizer Agent]
+    D --> F
+    E --> F
+    F --> G[Final Report]
+```
+
+## Tech Stack
 
 | Layer | Technology |
-| :--- | :--- |
+|-------|-----------|
+| **Frontend** | React 18 + Vite + React Flow + Framer Motion |
+| **Backend** | FastAPI + WebSockets |
 | **Agent Framework** | AutoGen AgentChat 0.4 |
-| **LLM Provider** | Groq (Llama 3.3 70B) |
-| **Backend** | FastAPI + Uvicorn |
-| **Frontend** | React 18 + Vite |
-| **Communication** | WebSockets (Real-time event streaming) |
+| **LLM** | OpenAI / Anthropic / Azure OpenAI / Groq |
+| **Search** | Bing / Tavily / Serper / Brave |
 
-## 🚀 Quick Start
+## Features
 
-### 1. Backend Setup
+- **React Flow DAG** — Visual pipeline with pulsing nodes as agents run
+- **Human-in-the-Loop** — Edit sub-tasks after Planner, before Research starts
+- **Live Trace Panel** — Glass-box view of every agent step and tool call
+- **Evaluation Metrics** — Per-run latency (P95), tokens, and cost
+- **Token Streaming** — Final answer streams token-by-token
+
+## How to Run
+
+### Backend
+
 ```bash
-# Clone the repo
-git clone https://github.com/Tee808-bigD/Workflow.git
-cd Workflow
-# Set up environment
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-# Configure .env
-cp .env.example .env
-# Run server
+cp .env.example .env  # fill in API keys
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-### 2. Frontend Setup
+### Frontend
+
 ```bash
-# Install dependencies
 npm install
-# Configure environment
-# Create .env in root with VITE_WS_URL=ws://localhost:8000/ws/research
 npm run dev
 ```
 
-## 📖 Deployment Guide
-For detailed instructions on deploying to Netlify and Azure, please refer to the [DEPLOYMENT.md](./DEPLOYMENT.md) file.
+Open `http://localhost:5173` and ask a research question.
 
-## 🔒 Security
-- **API Keys**: Managed via `.env` files (ignored by git).
-- **CORS**: Configurable via `CORS_ORIGIN` to protect the API.
-- **Real-time Updates**: Built with an event-driven WebSocket architecture for low-latency updates.
+## Evaluation
 
----
-*Built for the Microsoft Build AI Hackathon*
+[YOUR EVAL NUMBERS]
+
+- Average latency: Xs
+- Citation precision: X% on a Y-question golden set
+- Cost per run: ~$0.0X
+
+## License
+
+Built for the Microsoft Build AI Hackathon. MIT License.

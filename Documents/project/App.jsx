@@ -1,4 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import AgentDAGView from "./src/components/AgentDAGView.jsx";
+import TracePanel from "./src/components/TracePanel.jsx";
+import MetricsPanel from "./src/components/MetricsPanel.jsx";
 
 const WS_URL = import.meta.env.VITE_WS_URL || "ws://localhost:8000/ws/research";
 
@@ -26,137 +29,33 @@ const AGENTS = [
   },
 ];
 
-function AgentNode({ agent, status, message, subtaskId }) {
-  const isRunning = status === "running";
-  const isDone = status === "done";
+function StreamingAnswer({ text }) {
+  const [displayed, setDisplayed] = useState("");
+  const [isStreaming, setIsStreaming] = useState(true);
+
+  useEffect(() => {
+    if (!text) return;
+    setDisplayed("");
+    setIsStreaming(true);
+    let index = 0;
+    const interval = setInterval(() => {
+      if (index < text.length) {
+        setDisplayed(text.slice(0, index + 1));
+        index++;
+      } else {
+        setIsStreaming(false);
+        clearInterval(interval);
+      }
+    }, 15);
+    return () => clearInterval(interval);
+  }, [text]);
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: "10px",
-        position: "relative",
-      }}
-    >
-      {/* Hex node */}
-      <div
-        style={{
-          width: 96,
-          height: 96,
-          position: "relative",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        {/* Pulse ring when running */}
-        {isRunning && (
-          <div
-            style={{
-              position: "absolute",
-              inset: -8,
-              borderRadius: "50%",
-              border: `2px solid ${agent.color}`,
-              animation: "pulse-ring 1.2s ease-out infinite",
-            }}
-          />
-        )}
-        <svg width="96" height="96" viewBox="0 0 96 96">
-          <polygon
-            points="48,4 88,26 88,70 48,92 8,70 8,26"
-            fill={isDone ? agent.color + "22" : isRunning ? agent.color + "15" : "#0a0a0f"}
-            stroke={isDone || isRunning ? agent.color : "#2a2a3a"}
-            strokeWidth={isDone ? 2 : isRunning ? 2 : 1.5}
-            style={{ transition: "all 0.4s ease" }}
-          />
-        </svg>
-        <span
-          style={{
-            position: "absolute",
-            fontSize: 28,
-            filter: isDone || isRunning ? `drop-shadow(0 0 8px ${agent.color})` : "none",
-            transition: "filter 0.4s ease",
-          }}
-        >
-          {isDone ? "✓" : agent.icon}
-        </span>
-      </div>
-
-      {/* Label */}
-      <div style={{ textAlign: "center" }}>
-        <div
-          style={{
-            fontFamily: "'Space Mono', monospace",
-            fontSize: 13,
-            fontWeight: 700,
-            color: isDone || isRunning ? agent.color : "#555",
-            letterSpacing: "0.08em",
-            transition: "color 0.3s",
-          }}
-        >
-          {agent.label}
-        </div>
-        {message && (
-          <div
-            style={{
-              fontFamily: "'Space Mono', monospace",
-              fontSize: 10,
-              color: "#666",
-              marginTop: 4,
-              maxWidth: 120,
-              lineHeight: 1.4,
-            }}
-          >
-            {message}
-          </div>
-        )}
-        {subtaskId && (
-          <div
-            style={{
-              display: "inline-block",
-              background: agent.color + "22",
-              border: `1px solid ${agent.color}44`,
-              borderRadius: 4,
-              padding: "2px 6px",
-              fontSize: 9,
-              color: agent.color,
-              marginTop: 4,
-              fontFamily: "'Space Mono', monospace",
-            }}
-          >
-            task {subtaskId}/3
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function Connector({ active, color }) {
-  return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 4,
-        paddingBottom: 30,
-      }}
-    >
-      {[0, 1, 2, 3, 4].map((i) => (
-        <div
-          key={i}
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: "50%",
-            background: active ? color : "#2a2a3a",
-            animation: active ? `dot-flow 1s ${i * 0.15}s ease-in-out infinite` : "none",
-            transition: "background 0.4s",
-          }}
-        />
-      ))}
+    <div style={{ whiteSpace: "pre-wrap" }}>
+      {displayed}
+      {isStreaming && (
+        <span style={{ opacity: 0.6, animation: "blink 1s infinite" }}>▌</span>
+      )}
     </div>
   );
 }
@@ -176,7 +75,6 @@ function FindingsPanel({ events }) {
 
   return (
     <div style={{ marginTop: 40, display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Subtasks */}
       {planEvent?.data?.subtasks && (
         <div
           style={{
@@ -233,7 +131,6 @@ function FindingsPanel({ events }) {
         </div>
       )}
 
-      {/* Research findings */}
       {researchEvents.map((e, i) => (
         <div
           key={i}
@@ -270,7 +167,6 @@ function FindingsPanel({ events }) {
         </div>
       ))}
 
-      {/* Final answer */}
       {synthEvent?.data && (
         <div
           style={{
@@ -298,10 +194,9 @@ function FindingsPanel({ events }) {
               fontSize: 14,
               color: "#ccc",
               lineHeight: 1.8,
-              whiteSpace: "pre-wrap",
             }}
           >
-            {synthEvent.data.answer}
+            <StreamingAnswer text={synthEvent.data.answer} />
           </div>
           {synthEvent.data.key_takeaways?.length > 0 && (
             <div style={{ marginTop: 20 }}>
@@ -354,6 +249,9 @@ export default function App() {
   const [isRunning, setIsRunning] = useState(false);
   const [isComplete, setIsComplete] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [metrics, setMetrics] = useState(null);
+  const [isPaused, setIsPaused] = useState(false);
+  const [editedSubtasks, setEditedSubtasks] = useState([]);
   const wsRef = useRef(null);
 
   useEffect(() => {
@@ -372,6 +270,9 @@ export default function App() {
     setIsComplete(false);
     setIsRunning(true);
     setErrorMessage("");
+    setMetrics(null);
+    setIsPaused(false);
+    setEditedSubtasks([]);
 
     const ws = new WebSocket(WS_URL);
     wsRef.current = ws;
@@ -380,7 +281,7 @@ export default function App() {
       ws.send(JSON.stringify({ question: question.trim() }));
     };
 
-    ws.onmessage = (msg) => {
+        ws.onmessage = (msg) => {
       const event = JSON.parse(msg.data);
       setEvents((prev) => [...prev, event]);
 
@@ -393,6 +294,16 @@ export default function App() {
             subtaskId: event.subtask_id,
           },
         }));
+      }
+
+      if (event.agent === "system" && event.status === "metrics") {
+        setMetrics(event.data || null);
+      }
+
+      if (event.agent === "system" && event.status === "pause") {
+        setIsPaused(true);
+        setEditedSubtasks(event.data?.subtasks || []);
+        setIsRunning(false);
       }
 
       if (event.agent === "system" && event.status === "error") {
@@ -424,29 +335,31 @@ export default function App() {
     };
   }, [question, isRunning, isComplete, errorMessage]);
 
-  // Check which connectors should be active
-  const plannerDone = agentStates["Planner"]?.status === "done";
-  const researcherActive =
-    agentStates["Researcher"]?.status === "running" ||
-    agentStates["Researcher"]?.status === "done";
-  const researcherDone = agentStates["Researcher"]?.status === "done" &&
-    !agentStates["Synthesizer"];
-  const synthActive =
-    agentStates["Synthesizer"]?.status === "running" ||
-    agentStates["Synthesizer"]?.status === "done";
+  const handleContinue = useCallback(() => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    setIsPaused(false);
+    setIsRunning(true);
+    wsRef.current.send(
+      JSON.stringify({ action: "continue", subtasks: editedSubtasks })
+    );
+  }, [editedSubtasks]);
 
   return (
     <>
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap');
+        @import url("https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap");
 
-        * { box-sizing: border-box; margin: 0; padding: 0; }
+        * {
+          box-sizing: border-box;
+          margin: 0;
+          padding: 0;
+        }
 
         body {
           background: #05050d;
           color: #ccc;
           min-height: 100vh;
-          font-family: 'Space Mono', monospace;
+          font-family: "Space Mono", monospace;
         }
 
         @keyframes pulse-ring {
@@ -464,9 +377,9 @@ export default function App() {
           to { opacity: 1; transform: translateY(0); }
         }
 
-        @keyframes scan {
-          0% { background-position: 0 0; }
-          100% { background-position: 0 40px; }
+        @keyframes blink {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0; }
         }
 
         textarea:focus { outline: none; }
@@ -478,7 +391,7 @@ export default function App() {
           minHeight: "100vh",
           background: "radial-gradient(ellipse at 20% 20%, #0a0a1f 0%, #05050d 60%)",
           padding: "40px 24px 80px",
-          maxWidth: 780,
+          maxWidth: 920,
           margin: "0 auto",
         }}
       >
@@ -529,6 +442,44 @@ export default function App() {
             marginBottom: 40,
           }}
         >
+          {/* Example query chips */}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+            {[
+              "Compare the latest LLM architectures",
+              "Analyze RAG impact on hallucination rates",
+              "Summarize recent agent orchestration papers",
+            ].map((q) => (
+              <button
+                key={q}
+                onClick={() => setQuestion(q)}
+                style={{
+                  background: "#0a0a15",
+                  border: "1px solid #1e1e30",
+                  borderRadius: 6,
+                  padding: "6px 12px",
+                  fontFamily: "'Space Mono', monospace",
+                  fontSize: 9,
+                  color: "#555",
+                  cursor: "pointer",
+                  transition: "all 0.2s",
+                  letterSpacing: "0.04em",
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.borderColor = "#00d4ff";
+                  e.currentTarget.style.color = "#00d4ff";
+                  e.currentTarget.style.background = "#00d4ff11";
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.borderColor = "#1e1e30";
+                  e.currentTarget.style.color = "#555";
+                  e.currentTarget.style.background = "#0a0a15";
+                }}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+
           <textarea
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
@@ -548,6 +499,7 @@ export default function App() {
               if (e.key === "Enter" && e.metaKey) handleRun();
             }}
           />
+
           <div
             style={{
               display: "flex",
@@ -577,39 +529,112 @@ export default function App() {
           </div>
         </div>
 
-        {/* Orchestration graph */}
-        {Object.keys(agentStates).length > 0 && (
+        {/* Live DAG - always visible */}
+
+        {/* HITL Panel - Edit Sub-tasks */}
+        {isPaused && (
           <div
             style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 16,
-              padding: "32px 0",
-              borderTop: "1px solid #111",
-              borderBottom: "1px solid #111",
-              marginBottom: 0,
-              overflowX: "auto",
+              marginTop: 24,
+              background: "#0a0a15",
+              border: "1px solid #00d4ff44",
+              borderRadius: 12,
+              padding: "20px 24px",
+              animation: "fade-up 0.4s ease",
             }}
           >
-            <AgentNode
-              agent={AGENTS[0]}
-              status={agentStates["Planner"]?.status}
-              message={agentStates["Planner"]?.message}
-            />
-            <Connector active={plannerDone || researcherActive} color="#00d4ff" />
-            <AgentNode
-              agent={AGENTS[1]}
-              status={agentStates["Researcher"]?.status}
-              message={agentStates["Researcher"]?.message}
-              subtaskId={agentStates["Researcher"]?.subtaskId}
-            />
-            <Connector active={synthActive} color="#ff6b35" />
-            <AgentNode
-              agent={AGENTS[2]}
-              status={agentStates["Synthesizer"]?.status}
-              message={agentStates["Synthesizer"]?.message}
-            />
+            <div
+              style={{
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 11,
+                color: "#00d4ff",
+                letterSpacing: "0.1em",
+                marginBottom: 16,
+              }}
+            >
+              ✋ HUMAN-IN-THE-LOOP — REVIEW SUB-TASKS
+            </div>
+            <div
+              style={{
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 10,
+                color: "#666",
+                marginBottom: 16,
+                lineHeight: 1.6,
+              }}
+            >
+              Edit the sub-tasks before launching the Researchers. Click Continue when ready.
+            </div>
+            {editedSubtasks.map((subtask, i) => (
+              <div
+                key={subtask.id || i}
+                style={{
+                  display: "flex",
+                  gap: 12,
+                  marginBottom: 12,
+                  alignItems: "flex-start",
+                }}
+              >
+                <span
+                  style={{
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 10,
+                    color: "#00d4ff",
+                    minWidth: 20,
+                    paddingTop: 10,
+                  }}
+                >
+                  {subtask.id}.
+                </span>
+                <textarea
+                  value={subtask.query}
+                  onChange={(e) => {
+                    const updated = [...editedSubtasks];
+                    updated[i] = { ...updated[i], query: e.target.value };
+                    setEditedSubtasks(updated);
+                  }}
+                  rows={2}
+                  style={{
+                    flex: 1,
+                    background: "#05050d",
+                    border: "1px solid #1e1e30",
+                    borderRadius: 8,
+                    padding: "8px 12px",
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 11,
+                    color: "#ccc",
+                    resize: "vertical",
+                    lineHeight: 1.6,
+                  }}
+                />
+              </div>
+            ))}
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                marginTop: 16,
+              }}
+            >
+              <button
+                onClick={handleContinue}
+                style={{
+                  background: "#00d4ff",
+                  color: "#000",
+                  border: "none",
+                  borderRadius: 8,
+                  padding: "10px 24px",
+                  fontFamily: "'Space Mono', monospace",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  letterSpacing: "0.08em",
+                  cursor: "pointer",
+                  transition: "all 0.2s",
+                }}
+              >
+                CONTINUE →
+              </button>
+            </div>
           </div>
         )}
 
@@ -665,47 +690,34 @@ export default function App() {
         {/* Findings */}
         <FindingsPanel events={events} />
 
-        {/* Idle state - agent descriptions */}
-        {Object.keys(agentStates).length === 0 && (
-          <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
-            {AGENTS.map((agent) => (
-              <div
-                key={agent.id}
-                style={{
-                  flex: 1,
-                  minWidth: 160,
-                  background: "#0a0a15",
-                  border: "1px solid #111",
-                  borderRadius: 10,
-                  padding: "16px",
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: "'Space Mono', monospace",
-                    fontSize: 11,
-                    color: agent.color,
-                    fontWeight: 700,
-                    marginBottom: 8,
-                    letterSpacing: "0.06em",
-                  }}
-                >
-                  {agent.label}
-                </div>
-                <div
-                  style={{
-                    fontFamily: "'Space Mono', monospace",
-                    fontSize: 10,
-                    color: "#444",
-                    lineHeight: 1.6,
-                  }}
-                >
-                  {agent.desc}
-                </div>
-              </div>
-            ))}
+                {/* Trace panel */}
+        <TracePanel
+          events={events}
+          isOpen={!!events.length}
+        />
+
+        {/* Metrics panel - only show when metrics have data */}
+        {metrics && (
+          <div
+            style={{
+              position: 'fixed',
+              bottom: 24,
+              right: 24,
+              background: '#0a0a15',
+              border: '1px solid #1e1e30',
+              borderRadius: 12,
+              padding: '20px',
+              fontFamily: "'Space Mono', monospace",
+              zIndex: 999,
+              minWidth: 300,
+            }}
+          >
+            <MetricsPanel metrics={metrics} />
           </div>
         )}
+
+        {/* Live DAG in bottom area */}
+        <AgentDAGView events={events} />
       </div>
     </>
   );

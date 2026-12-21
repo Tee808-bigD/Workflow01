@@ -353,6 +353,147 @@ Output ONLY valid JSON in this format:
 
 
 # ── Swarm orchestration ───────────────────────────────────────────────────────
+async def run_planner(question: str) -> AsyncGenerator[dict, None]:
+    """
+    Orchestrate the 3-agent pipeline and yield status events.
+    Each event is a dict that gets sent to the frontend via WebSocket/SSE.
+    """
+    model_client = get_model_client()
+
+    planner = make_planner(model_client)
+    researcher = make_researcher(model_client)
+    synthesizer = make_synthesizer(model_client)
+
+    # ── Step 1: Planner ───────────────────────────────────────────────────────
+    yield {"agent": "Planner", "status": "running", "message": "Breaking down your question..."}
+
+    planner_result = await planner.run(
+        task=f"Research question: {question}"
+    )
+    planner_text = planner_result.messages[-1].content
+
+    try:
+        plan = json.loads(planner_text)
+    except json.JSONDecodeError:
+        import re
+        match = re.search(r"\{.*\}", planner_text, re.DOTALL)
+        if match:
+            try:
+                plan = json.loads(match.group())
+            except json.JSONDecodeError:
+                plan = {"subtasks": []}
+        else:
+            plan = {"subtasks": []}
+
+    yield {
+        "agent": "Planner",
+        "status": "done",
+        "message": "Plan created",
+        "data": plan,
+    }
+    yield {
+        "agent": "Planner",
+        "status": "trace",
+        "message": f"Created {len(plan.get('subtasks', []))} sub-tasks",
+    }
+
+    yield {
+        "agent": "system",
+        "status": "pause",
+        "message": "Review and edit sub-tasks before continuing",
+        "data": plan,
+    }
+
+
+async def run_research(question: str, subtasks: list[dict]) -> AsyncGenerator[dict, None]:
+    """
+    Run the Researcher and Synthesizer agents with the provided (possibly edited) sub-tasks.
+    Yields events and metrics at the end.
+    """
+    start_time = time.monotonic()
+
+    model_client = get_model_client()
+
+    researcher = make_researcher(model_client)
+    synthesizer = make_synthesizer(model_client)
+
+    # Build plan from subtasks
+    plan = {"subtasks": subtasks}
+
+    all_findings = []
+
+    for subtask in subtasks:
+        query = subtask.get("query", "")
+        yield {
+            "agent": "Researcher",
+            "status": "running",
+            "message": f"Researching: {query}",
+            "subtask_id": subtask.get("id"),
+        }
+
+        search_results = await web_search(query)
+        research_result = await researcher.run(
+            task=json.dumps({"query": query, "search_results": search_results}, indent=2)
+        )
+        research_text = research_result.messages[-1].content
+
+        try:
+            findings = json.loads(research_text)
+        except json.JSONDecodeError:
+            import re
+            match = re.search(r"\{.*\}", research_text, re.DOTALL)
+            if match:
+                try:
+                    findings = json.loads(match.group())
+                except json.JSONDecodeError:
+                    findings = {"query": query, "findings": [], "summary": ""}
+            else:
+                findings = {"query": query, "findings": [], "summary": ""}
+
+        all_findings.append(findings)
+
+        yield {
+            "agent": "Researcher",
+            "status": "done",
+            "message": f"Found {len(findings.get('findings', []))} insights",
+            "subtask_id": subtask.get("id"),
+            "data": findings,
+        }
+
+    # ── Step 3: Synthesizer ───────────────────────────────────────────────────
+    yield {"agent": "Synthesizer", "status": "running", "message": "Synthesizing all findings..."}
+
+    synth_input = json.dumps({
+        "original_question": question,
+        "research_results": all_findings,
+    }, indent=2)
+
+    synth_result = await synthesizer.run(task=synth_input)
+    synth_text = synth_result.messages[-1].content
+
+    try:
+        synthesis = json.loads(synth_text)
+    except json.JSONDecodeError:
+        import re
+        match = re.search(r"\{.*\}", synth_text, re.DOTALL)
+        if match:
+            try:
+                synthesis = json.loads(match.group())
+            except json.JSONDecodeError:
+                synthesis = {"answer": synth_text, "key_takeaways": [], "sources": []}
+        else:
+            synthesis = {"answer": synth_text, "key_takeaways": [], "sources": []}
+
+    yield {
+        "agent": "Synthesizer",
+        "status": "done",
+        "message": "Answer ready",
+        "data": synthesis,
+    }
+
+    yield {"agent": "system", "status": "complete", "message": "Research complete"}
+
+
 async def run_swarm(question: str) -> AsyncGenerator[dict, None]:
     """
     Orchestrate the 3-agent pipeline and yield status events.
