@@ -227,7 +227,7 @@ export default function AgentDAGView({ events }) {
     <div
       style={{
         width: '100%',
-        height: 450,
+        height: 380,
         background: '#0a0a15',
         borderRadius: 12,
         padding: 12,
@@ -284,7 +284,7 @@ export default function AgentDAGView({ events }) {
         <Background color="#1a1a2e" gap={20} size={1} />
         <Controls showInteractive={false} />
         <MiniMap
-          style={{ backgroundColor: '#0b0f17', width: 90, height: 60 }}
+          style={{ backgroundColor: '#0b0f17', width: 120, height: 80 }}
           nodeColor={(node) => {
             const s = node.data?.status || 'idle';
             if (s === 'running') return '#00d4ff';

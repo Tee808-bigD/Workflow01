@@ -263,6 +263,10 @@ export default function App() {
   const [trustDiversity, setTrustDiversity] = useState(0);
   const [echoChamber, setEchoChamber] = useState(false);
   const [trustDomains, setTrustDomains] = useState([]);
+  const [brainstormAngles, setBrainstormAngles] = useState([]);
+  const [reasoningCollapsed, setReasoningCollapsed] = useState(true);
+  const [verificationBadges, setVerificationBadges] = useState([]);
+  const [sourceDiversityScore, setSourceDiversityScore] = useState(null);
 
   const abortRef = useRef(null);
 
@@ -291,6 +295,10 @@ export default function App() {
     setSources([]);
     setImages([]);
     setTrustScore(null);
+    setBrainstormAngles([]);
+    setReasoningCollapsed(true);
+    setVerificationBadges([]);
+    setSourceDiversityScore(null);
     setTrustDiversity(0);
     setEchoChamber(false);
     setTrustDomains([]);
@@ -351,6 +359,29 @@ export default function App() {
           const rawEvent = { ...payload, _type: event };
           setEvents((prev) => [...prev, rawEvent]);
 
+          // Brainstorm event: display research angles as chips
+          if (event === "brainstorm") {
+            setBrainstormAngles(payload.angles || []);
+          }
+
+          // Image results event
+          if (event === "image_results") {
+            setImages((prev) => {
+              const existing = new Set(prev.map((img) => img.url));
+              const newImages = (payload.images || []).filter((img) => !existing.has(img.url));
+              return [...prev, ...newImages];
+            });
+          }
+
+          // Verification event
+          if (event === "verification") {
+            setVerificationBadges(payload.badges || []);
+            setSourceDiversityScore(payload.sourceDiversityScore);
+            setEchoChamber(payload.echoChamber);
+            setTrustDomains(payload.domains || []);
+            setTrustDiversity(payload.diversity);
+          }
+
           if (event === "agent_status") {
             setAgentStates((prev) => ({
               ...prev,
@@ -376,21 +407,6 @@ export default function App() {
               const newSources = (payload.results || []).filter((s) => !existing.has(s.url));
               return [...prev, ...newSources];
             });
-          }
-
-          if (event === "image_result") {
-            setImages((prev) => {
-              const existing = new Set(prev.map((img) => img.url));
-              const newImages = (payload.images || []).filter((img) => !existing.has(img.url));
-              return [...prev, ...newImages];
-            });
-          }
-
-          if (event === "trust_score") {
-            setTrustScore(payload.score);
-            setTrustDiversity(payload.diversity);
-            setEchoChamber(payload.echoChamber);
-            setTrustDomains(payload.domains || []);
           }
 
           if (event === "metrics") {
@@ -637,8 +653,8 @@ export default function App() {
         {/* Live DAG */}
         <AgentDAGView events={events} />
 
-        {/* Thinking block (collapsible) */}
-        {thinkingText && (
+        {/* Research Angles panel */}
+        {brainstormAngles.length > 0 && (
           <div
             style={{
               marginTop: 24,
@@ -658,21 +674,81 @@ export default function App() {
                 marginBottom: 12,
               }}
             >
-              PLANNER REASONING (chain-of-thought)
+              RESEARCH ANGLES ({brainstormAngles.length})
             </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {brainstormAngles.map((angle, i) => (
+                <div
+                  key={i}
+                  style={{
+                    background: "#0a0a15",
+                    border: "1px solid #1e1e30",
+                    borderRadius: 6,
+                    padding: "6px 12px",
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 9,
+                    color: angle.type === "counter" ? "#ff6b35" : "#00d4ff",
+                    cursor: "pointer",
+                    transition: "all 0.2s",
+                    letterSpacing: "0.04em",
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = "#00d4ff11";
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = "#0a0a15";
+                  }}
+                  onClick={() => {
+                    setQuestion((q) => `${q} ${angle.query}`.trim());
+                  }}
+                >
+                  [{angle.type}] {angle.query}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Thinking block (collapsible) */}
+        {thinkingText && (
+          <div
+            style={{
+              marginTop: 24,
+              background: "#0d0d18",
+              border: "1px solid #1e1e30",
+              borderRadius: 12,
+              padding: "16px 20px",
+              animation: "fade-up 0.4s ease",
+            }}
+          >
             <div
               style={{
                 fontFamily: "'Space Mono', monospace",
-                fontSize: 10,
-                color: "#888",
-                lineHeight: 1.7,
-                whiteSpace: "pre-wrap",
-                maxHeight: 200,
-                overflow: "auto",
+                fontSize: 11,
+                color: "#00d4ff",
+                letterSpacing: "0.1em",
+                marginBottom: 12,
+                cursor: "pointer",
               }}
+              onClick={() => setReasoningCollapsed((c) => !c)}
             >
-              {thinkingText}
+              PLANNER REASONING {reasoningCollapsed ? "▶" : "▼"}
             </div>
+            {!reasoningCollapsed && (
+              <div
+                style={{
+                  fontFamily: "'Space Mono', monospace",
+                  fontSize: 10,
+                  color: "#888",
+                  lineHeight: 1.7,
+                  whiteSpace: "pre-wrap",
+                  maxHeight: 200,
+                  overflow: "auto",
+                }}
+              >
+                {thinkingText}
+              </div>
+            )}
           </div>
         )}
 
@@ -901,6 +977,114 @@ export default function App() {
               EVIDENCE AND SOURCES
             </div>
 
+            {/* Verification badges */}
+            {verificationBadges.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                <div
+                  style={{
+                    fontSize: 10,
+                    color: "#555",
+                    marginBottom: 8,
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  VERIFICATION BADGES ({verificationBadges.length})
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {verificationBadges.map((badge, i) => (
+                    <div
+                      key={i}
+                      style={{
+                        padding: "4px 8px",
+                        borderRadius: 4,
+                        fontSize: 9,
+                        display: "inline-block",
+                        ...(badge.status === "VERIFIED"
+                          ? { background: "#10b98120", color: "#10b981" }
+                          : badge.status === "PARTIAL"
+                            ? { background: "#f59e0b20", color: "#f59e0b" }
+                            : { background: "#ef444420", color: "#ef4444" }),
+                      }}
+                    >
+                      {badge.status}: {badge.claim}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Source diversity meter */}
+            {sourceDiversityScore !== null && (
+              <div style={{ marginBottom: 16 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: 6,
+                  }}
+                >
+                  <span style={{ fontSize: 10, color: "#555", letterSpacing: "0.06em" }}>
+                    SOURCE DIVERSITY
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      color:
+                        sourceDiversityScore >= 70
+                          ? "#10b981"
+                          : sourceDiversityScore >= 40
+                            ? "#f59e0b"
+                            : "#ef4444",
+                    }}
+                  >
+                    {sourceDiversityScore}%
+                  </span>
+                </div>
+                <div
+                  style={{
+                    width: "100%",
+                    height: 6,
+                    background: "#1a1a2e",
+                    borderRadius: 3,
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width: sourceDiversityScore + "%",
+                      background:
+                        sourceDiversityScore >= 70
+                          ? "linear-gradient(90deg, #10b981, #34d399)"
+                          : sourceDiversityScore >= 40
+                            ? "linear-gradient(90deg, #f59e0b, #fbbf24)"
+                            : "linear-gradient(90deg, #ef4444, #f87171)",
+                      borderRadius: 3,
+                      transition: "width 0.8s ease",
+                    }}
+                  />
+                </div>
+                {echoChamber && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: "8px 12px",
+                      background: "#1a1208",
+                      border: "1px solid #5c3f1f",
+                      borderRadius: 6,
+                      fontSize: 9,
+                      color: "#d2a855",
+                      lineHeight: 1.6,
+                    }}
+                  >
+                    ⚠️ LOW DIVERSITY / ECHO CHAMBER — domains repeat across sources
+                  </div>
+                )}
+              </div>
+            )}
+
             {sources.length > 0 && (
               <div style={{ marginBottom: 20 }}>
                 <div
@@ -1083,8 +1267,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Live DAG in bottom area */}
-        <AgentDAGView events={events} />
       </div>
     </>
   );
