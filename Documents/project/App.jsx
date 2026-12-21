@@ -304,10 +304,12 @@ export default function App() {
     setTrustDomains([]);
 
     try {
+      abortRef.current = new AbortController();
       const res = await fetch(API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: question.trim() }),
+        signal: abortRef.current.signal,
       });
 
       if (!res.ok) {
@@ -432,8 +434,14 @@ export default function App() {
           }
         }
       }
-    } catch (err) {
-      setErrorMessage(err.message || "Failed to connect to the swarm backend.");
+        } catch (err) {
+      if (err.name === "AbortError") {
+        setErrorMessage("Run cancelled by user.");
+      } else {
+        setErrorMessage(
+          err.message || "Failed to connect to the swarm backend."
+        );
+      }
       setIsRunning(false);
       setIsComplete(false);
     }
@@ -600,11 +608,12 @@ export default function App() {
             ))}
           </div>
 
-          <textarea
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask a research question..."
-            rows={3}
+                        <textarea
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="Ask a research question..."
+                rows={3}
+                aria-label="Research question input"
             style={{
               width: "100%",
               background: "transparent",
@@ -620,33 +629,73 @@ export default function App() {
             }}
           />
 
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "flex-end",
-              marginTop: 12,
-            }}
-          >
-            <button
-              onClick={handleRun}
-              disabled={isRunning || !question.trim()}
-              style={{
-                background: isRunning ? "#111" : "#00d4ff",
-                color: isRunning ? "#444" : "#000",
-                border: "none",
-                borderRadius: 8,
-                padding: "10px 24px",
-                fontFamily: "'Space Mono', monospace",
-                fontSize: 11,
-                fontWeight: 700,
-                letterSpacing: "0.08em",
-                cursor: isRunning ? "not-allowed" : "pointer",
-                transition: "all 0.2s",
-              }}
-            >
-              {isRunning ? "RUNNING..." : "LAUNCH SWARM ⬡"}
-            </button>
-          </div>
+                        <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginTop: 12,
+                }}
+              >
+                <span
+                  style={{
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 9,
+                    color: "#555",
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  Ask one research question for best results.
+                </span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  {isRunning && (
+                    <button
+                      onClick={() => {
+                        if (abortRef.current) {
+                          abortRef.current.abort();
+                        }
+                        setIsRunning(false);
+                        setIsComplete(false);
+                        setErrorMessage("Run cancelled by user.");
+                      }}
+                      style={{
+                        background: "#1a0d12",
+                        color: "#ff6b8b",
+                        border: "1px solid #5c1f2f",
+                        borderRadius: 8,
+                        padding: "10px 20px",
+                        fontFamily: "'Space Mono', monospace",
+                        fontSize: 11,
+                        fontWeight: 700,
+                        letterSpacing: "0.08em",
+                        cursor: "pointer",
+                        transition: "all 0.2s",
+                      }}
+                    >
+                      CANCEL RUN
+                    </button>
+                  )}
+                  <button
+                    onClick={handleRun}
+                    disabled={isRunning || !question.trim()}
+                    style={{
+                      background: isRunning ? "#111" : "#00d4ff",
+                      color: isRunning ? "#444" : "#000",
+                      border: "none",
+                      borderRadius: 8,
+                      padding: "10px 24px",
+                      fontFamily: "'Space Mono', monospace",
+                      fontSize: 11,
+                      fontWeight: 700,
+                      letterSpacing: "0.08em",
+                      cursor: isRunning ? "not-allowed" : "pointer",
+                      transition: "all 0.2s",
+                    }}
+                  >
+                    {isRunning ? "RUNNING..." : "LAUNCH SWARM ⬡"}
+                  </button>
+                </div>
+              </div>
         </div>
 
         {/* Live DAG - always visible */}
