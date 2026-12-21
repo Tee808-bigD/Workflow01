@@ -93,7 +93,7 @@ function FindingsPanel({ events }) {
               marginBottom: 12,
             }}
           >
-            PLAN — 3 SUB-TASKS
+            PLAN — RESEARCH ANGLES
           </div>
           {planEvent.data.subtasks.map((t) => (
             <div
@@ -176,6 +176,7 @@ function FindingsPanel({ events }) {
             padding: "20px 24px",
             animation: "fade-up 0.5s ease",
           }}
+          className="final-answer-panel"
         >
           <div
             style={{
@@ -254,6 +255,15 @@ export default function App() {
   const [editedSubtasks, setEditedSubtasks] = useState([]);
   const [synthesisText, setSynthesisText] = useState("");
   const [thinkingText, setThinkingText] = useState("");
+  const [synthComplete, setSynthComplete] = useState(false);
+
+  const [sources, setSources] = useState([]);
+  const [images, setImages] = useState([]);
+  const [trustScore, setTrustScore] = useState(null);
+  const [trustDiversity, setTrustDiversity] = useState(0);
+  const [echoChamber, setEchoChamber] = useState(false);
+  const [trustDomains, setTrustDomains] = useState([]);
+
   const abortRef = useRef(null);
 
   useEffect(() => {
@@ -277,6 +287,13 @@ export default function App() {
     setEditedSubtasks([]);
     setSynthesisText("");
     setThinkingText("");
+    setSynthComplete(false);
+    setSources([]);
+    setImages([]);
+    setTrustScore(null);
+    setTrustDiversity(0);
+    setEchoChamber(false);
+    setTrustDomains([]);
 
     try {
       const res = await fetch(API_URL, {
@@ -284,6 +301,23 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: question.trim() }),
       });
+
+      if (!res.ok) {
+        const statusText = res.statusText || "Error";
+        let userMessage = "Failed to connect to the swarm backend.";
+        if (res.status === 401) {
+          userMessage = "Unauthorized: Invalid NVIDIA API key. Check your .env file.";
+        } else if (res.status === 404) {
+          userMessage = "Not found: The API endpoint was not found. Check netlify.toml redirect.";
+        } else if (res.status === 403) {
+          userMessage = "Forbidden: Access denied to the NVIDIA API.";
+        } else if (res.status === 500) {
+          userMessage = "Internal server error. Please try again.";
+        } else {
+          userMessage = "Request failed (" + res.status + ": " + statusText + ").";
+        }
+        throw new Error(userMessage);
+      }
 
       if (!res.body) throw new Error("No response body");
 
@@ -336,6 +370,29 @@ export default function App() {
             setSynthesisText((prev) => prev + (payload.token || ""));
           }
 
+          if (event === "search_results") {
+            setSources((prev) => {
+              const existing = new Set(prev.map((s) => s.url));
+              const newSources = (payload.results || []).filter((s) => !existing.has(s.url));
+              return [...prev, ...newSources];
+            });
+          }
+
+          if (event === "image_result") {
+            setImages((prev) => {
+              const existing = new Set(prev.map((img) => img.url));
+              const newImages = (payload.images || []).filter((img) => !existing.has(img.url));
+              return [...prev, ...newImages];
+            });
+          }
+
+          if (event === "trust_score") {
+            setTrustScore(payload.score);
+            setTrustDiversity(payload.diversity);
+            setEchoChamber(payload.echoChamber);
+            setTrustDomains(payload.domains || []);
+          }
+
           if (event === "metrics") {
             setMetrics({
               totalLatencyMs: payload.totalLatencyMs,
@@ -355,6 +412,7 @@ export default function App() {
           if (event === "done") {
             setIsRunning(false);
             setIsComplete(true);
+            setSynthComplete(true);
           }
         }
       }
@@ -366,6 +424,28 @@ export default function App() {
   }, [question, isRunning]);
 
   const handleContinue = useCallback(() => {}, []);
+
+  useEffect(() => {
+    if (synthComplete) {
+      const panel = document.querySelector(".final-answer-panel");
+      if (panel) {
+        setTimeout(() => {
+          panel.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 100);
+      }
+    }
+  }, [synthComplete]);
+
+  useEffect(() => {
+    if (trustScore !== null) {
+      const panel = document.querySelector(".evidence-panel");
+      if (panel) {
+        setTimeout(() => {
+          panel.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 200);
+      }
+    }
+  }, [trustScore]);
 
 
   return (
@@ -430,7 +510,7 @@ export default function App() {
               marginBottom: 12,
             }}
           >
-            MICROSOFT BUILD AI · AGENT SWARMS · THEME 05
+            VERIFIABLE RESEARCH PIPELINE · AGENT SWARMS · THEME 05
           </div>
           <h1
             style={{
@@ -452,7 +532,7 @@ export default function App() {
               lineHeight: 1.6,
             }}
           >
-            3-agent orchestration · Planner → Researcher × 3 → Synthesizer
+            6-angle brainstorm · Web search · Verification · Synthesis
           </p>
         </div>
 
@@ -686,6 +766,296 @@ export default function App() {
 
         {/* Findings */}
         <FindingsPanel events={events} />
+
+        {/* Trust Meter - shows when trust score arrives */}
+        {trustScore !== null && (
+          <div
+            style={{
+              marginTop: 24,
+              background: "#0d0d18",
+              border: "1px solid #1e1e30",
+              borderRadius: 12,
+              padding: "20px 24px",
+              fontFamily: "'Space Mono', monospace",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: 12,
+              }}
+            >
+              <span
+                style={{
+                  fontWeight: 700,
+                  color: "#00d4ff",
+                  fontSize: 12,
+                  letterSpacing: "0.04em",
+                }}
+              >
+                TRUST METER
+              </span>
+              <span
+                style={{
+                  fontSize: 14,
+                  fontWeight: 700,
+                  color:
+                    trustScore >= 70
+                      ? "#10b981"
+                      : trustScore >= 40
+                        ? "#f59e0b"
+                        : "#ef4444",
+                }}
+              >
+                {trustScore}/100
+              </span>
+            </div>
+
+            <div
+              style={{
+                width: "100%",
+                height: 8,
+                background: "#1a1a2e",
+                borderRadius: 4,
+                overflow: "hidden",
+                marginBottom: 12,
+              }}
+            >
+              <div
+                style={{
+                  height: "100%",
+                  width: trustScore + "%",
+                  background:
+                    trustScore >= 70
+                      ? "linear-gradient(90deg, #10b981, #34d399)"
+                      : trustScore >= 40
+                        ? "linear-gradient(90deg, #f59e0b, #fbbf24)"
+                        : "linear-gradient(90deg, #ef4444, #f87171)",
+                  borderRadius: 4,
+                  transition: "width 0.8s ease",
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                gap: 16,
+                fontSize: 10,
+                color: "#888",
+                flexWrap: "wrap",
+              }}
+            >
+              <span>Source diversity: {trustDiversity}%</span>
+              <span>Domains: {trustDomains.length}</span>
+              {echoChamber && (
+                <span style={{ color: "#f59e0b" }}>
+                  Echo chamber warning
+                </span>
+              )}
+            </div>
+
+            {echoChamber && (
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: "10px 14px",
+                  background: "#1a1208",
+                  border: "1px solid #5c3f1f",
+                  borderRadius: 8,
+                  fontSize: 10,
+                  color: "#d2a855",
+                  lineHeight: 1.6,
+                }}
+              >
+                Multiple researchers cited the same limited set of domains. Claims may reflect a single narrative rather than diverse sources.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Evidence & Sources panel */}
+        {(sources.length > 0 || images.length > 0) && (
+          <div
+            style={{
+              marginTop: 24,
+              background: "#0d0d18",
+              border: "1px solid #1e1e30",
+              borderRadius: 12,
+              padding: "20px 24px",
+              fontFamily: "'Space Mono', monospace",
+            }}
+            className="evidence-panel"
+          >
+            <div
+              style={{
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 11,
+                color: "#00d4ff",
+                letterSpacing: "0.1em",
+                marginBottom: 16,
+              }}
+            >
+              EVIDENCE AND SOURCES
+            </div>
+
+            {sources.length > 0 && (
+              <div style={{ marginBottom: 20 }}>
+                <div
+                  style={{
+                    fontSize: 10,
+                    color: "#555",
+                    marginBottom: 8,
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  SOURCES ({sources.length})
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {sources.map((src, i) => (
+                    <a
+                      key={i}
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                        padding: "8px 12px",
+                        background: "#0a0a15",
+                        border: "1px solid #1e1e30",
+                        borderRadius: 6,
+                        textDecoration: "none",
+                        color: "#ccc",
+                        fontSize: 10,
+                        transition: "all 0.2s",
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.borderColor = "#00d4ff";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.borderColor = "#1e1e30";
+                      }}
+                    >
+                      <img
+                        src={"https://www.google.com/s2/favicons?domain=" + src.domain + "&sz=16"}
+                        alt=""
+                        width={16}
+                        height={16}
+                        style={{ borderRadius: 2, flexShrink: 0 }}
+                        loading="lazy"
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: 10,
+                            color: "#00d4ff",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {src.title}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 8,
+                            color: "#555",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {src.domain}
+                        </div>
+                      </div>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {images.length > 0 && (
+              <div>
+                <div
+                  style={{
+                    fontSize: 10,
+                    color: "#555",
+                    marginBottom: 8,
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  IMAGES ({images.length})
+                </div>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))",
+                    gap: 10,
+                  }}
+                >
+                  {images.map((img, i) => (
+                    <div
+                      key={i}
+                      style={{
+                        background: "#0a0a15",
+                        border: "1px solid #1e1e30",
+                        borderRadius: 8,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <img
+                        src={img.url}
+                        alt={img.description || "Research image"}
+                        style={{
+                          width: "100%",
+                          height: 100,
+                          objectFit: "cover",
+                          display: "block",
+                        }}
+                        loading="lazy"
+                        onError={(e) => {
+                          e.target.style.display = "none";
+                        }}
+                      />
+                      {img.description && (
+                        <div
+                          style={{
+                            padding: "6px 8px",
+                            fontSize: 8,
+                            color: "#888",
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          {img.description.slice(0, 80)}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Verification badges note in synthesis */}
+        {synthesisText && (
+          <div
+            style={{
+              marginTop: 12,
+              fontFamily: "'Space Mono', monospace",
+              fontSize: 9,
+              color: "#555",
+              textAlign: "center",
+              lineHeight: 1.6,
+            }}
+          >
+            Verification badges: ✅ VERIFIED · ⚠️ PARTIAL · ❌ UNVERIFIED
+          </div>
+        )}
 
                 {/* Trace panel */}
         <TracePanel

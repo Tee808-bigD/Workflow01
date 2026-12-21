@@ -13,31 +13,16 @@ import { motion } from 'framer-motion';
 import 'reactflow/dist/style.css';
 
 const STATUS_COLORS = {
-  idle: { bg: '#0a0a15', border: '#2a2a3a', text: '#555', glow: 'none', pulse: false },
-  running: { bg: '#0a1a2f', border: '#00d4ff', text: '#00d4ff', glow: '0 0 16px rgba(0,212,255,0.5)', pulse: true },
-  done: { bg: '#0a1a12', border: '#10b981', text: '#10b981', glow: '0 0 12px rgba(16,185,129,0.4)', pulse: false },
-  error: { bg: '#1a0d0d', border: '#ef4444', text: '#ef4444', glow: '0 0 12px rgba(239,68,68,0.4)', pulse: false },
-};
-
-const STATUS_ICONS = {
-  idle: '◯',
-  running: '⟳',
-  done: '✓',
-  error: '✗',
-};
-
-const NODE_LABELS = {
-  planner: 'Planner',
-  researcher1: 'Researcher 1',
-  researcher2: 'Researcher 2',
-  researcher3: 'Researcher 3',
-  synthesizer: 'Synthesizer',
+  idle: { bg: '#0a0a15', border: '#3a3a4a', text: '#666', glow: 'none', pulse: false, dot: '#444' },
+  running: { bg: '#0a1a2f', border: '#00d4ff', text: '#00d4ff', glow: '0 0 18px rgba(0,212,255,0.45)', pulse: true, dot: '#00d4ff' },
+  done: { bg: '#0a1a12', border: '#10b981', text: '#10b981', glow: '0 0 14px rgba(16,185,129,0.35)', pulse: false, dot: '#10b981' },
+  error: { bg: '#1a0d0d', border: '#ef4444', text: '#ef4444', glow: '0 0 14px rgba(239,68,68,0.35)', pulse: false, dot: '#ef4444' },
 };
 
 const NODE_STYLE = {
-  width: 140,
-  height: 70,
-  borderRadius: 12,
+  width: 132,
+  height: 64,
+  borderRadius: 10,
   display: 'flex',
   flexDirection: 'column',
   alignItems: 'center',
@@ -46,37 +31,42 @@ const NODE_STYLE = {
   fontWeight: 700,
   fontFamily: "'Space Mono', monospace",
   letterSpacing: '0.06em',
-  gap: 4,
+  gap: 3,
 };
 
 const initialNodes = [
-  { id: 'planner', type: 'statusNode', position: { x: 100, y: 150 }, data: { label: 'Planner', status: 'idle', role: 'planner' } },
-  { id: 'researcher1', type: 'statusNode', position: { x: 300, y: 50 }, data: { label: 'Researcher 1', status: 'idle', role: 'researcher' } },
-  { id: 'researcher2', type: 'statusNode', position: { x: 300, y: 150 }, data: { label: 'Researcher 2', status: 'idle', role: 'researcher' } },
-  { id: 'researcher3', type: 'statusNode', position: { x: 300, y: 250 }, data: { label: 'Researcher 3', status: 'idle', role: 'researcher' } },
-  { id: 'synthesizer', type: 'statusNode', position: { x: 500, y: 150 }, data: { label: 'Synthesizer', status: 'idle', role: 'synthesizer' } },
+  { id: 'planner', type: 'statusNode', position: { x: 60, y: 130 }, data: { label: 'Planner', status: 'idle', role: 'planner' } },
+  { id: 'researcher1', type: 'statusNode', position: { x: 260, y: 30 }, data: { label: 'Researcher 1', status: 'idle', role: 'researcher' } },
+  { id: 'researcher2', type: 'statusNode', position: { x: 260, y: 130 }, data: { label: 'Researcher 2', status: 'idle', role: 'researcher' } },
+  { id: 'researcher3', type: 'statusNode', position: { x: 260, y: 230 }, data: { label: 'Researcher 3', status: 'idle', role: 'researcher' } },
+  { id: 'synthesizer', type: 'statusNode', position: { x: 460, y: 130 }, data: { label: 'Synthesizer', status: 'idle', role: 'synthesizer' } },
 ];
 
 const initialEdges = [
-  { id: 'e1', source: 'planner', target: 'researcher1', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep' },
-  { id: 'e2', source: 'planner', target: 'researcher2', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep' },
-  { id: 'e3', source: 'planner', target: 'researcher3', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep' },
-  { id: 'e4', source: 'researcher1', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep' },
-  { id: 'e5', source: 'researcher2', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep' },
-  { id: 'e6', source: 'researcher3', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep' },
+  { id: 'e1', source: 'planner', target: 'researcher1', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep', animated: false },
+  { id: 'e2', source: 'planner', target: 'researcher2', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep', animated: false },
+  { id: 'e3', source: 'planner', target: 'researcher3', sourceHandle: 'planner-out', targetHandle: 'researcher-in', type: 'smoothstep', animated: false },
+  { id: 'e4', source: 'researcher1', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep', animated: false },
+  { id: 'e5', source: 'researcher2', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep', animated: false },
+  { id: 'e6', source: 'researcher3', target: 'synthesizer', sourceHandle: 'researcher-out', targetHandle: 'synthesizer-in', type: 'smoothstep', animated: false },
 ];
 
 function StatusNode({ data }) {
   const colors = STATUS_COLORS[data.status] || STATUS_COLORS.idle;
-  const icon = STATUS_ICONS[data.status] || STATUS_ICONS.idle;
   const role = data.role || 'planner';
+
+  // Determine which handles this node needs
+  const needsTarget = role === 'researcher' || role === 'synthesizer';
+  const targetId = role === 'synthesizer' ? 'synthesizer-in' : 'researcher-in';
+  const needsSource = role === 'planner' || role === 'researcher';
+  const sourceId = role === 'planner' ? 'planner-out' : 'researcher-out';
 
   return (
     <motion.div
-      initial={{ scale: 0.9, opacity: 0 }}
+      initial={{ scale: 0.85, opacity: 0 }}
       animate={{ scale: 1, opacity: 1 }}
-      whileHover={{ scale: 1.05 }}
-      transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+      whileHover={{ scale: 1.04 }}
+      transition={{ type: 'spring', stiffness: 320, damping: 22 }}
       style={{
         ...NODE_STYLE,
         backgroundColor: colors.bg,
@@ -87,44 +77,75 @@ function StatusNode({ data }) {
         overflow: 'visible',
       }}
     >
-      {/* Target handle for planner/researcher (left side) */}
-      {(role === 'planner' || role === 'researcher') && role !== 'planner' && (
-        <Handle type="target" position={Position.Left} id="researcher-in" style={{ background: colors.border, width: 8, height: 8 }} />
+      {/* Target handle (left side) */}
+      {needsTarget && (
+        <Handle
+          type="target"
+          position={Position.Left}
+          id={targetId}
+          style={{
+            background: colors.dot,
+            width: 8,
+            height: 8,
+            border: '2px solid #0a0a15',
+            boxSizing: 'border-box',
+          }}
+        />
       )}
-      {(role === 'synthesizer') && (
-        <Handle type="target" position={Position.Left} id="synthesizer-in" style={{ background: colors.border, width: 8, height: 8 }} />
+      {/* Source handle (right side) */}
+      {needsSource && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          id={sourceId}
+          style={{
+            background: colors.dot,
+            width: 8,
+            height: 8,
+            border: '2px solid #0a0a15',
+            boxSizing: 'border-box',
+          }}
+        />
       )}
-      {/* Source handle for planner/researcher (right side) */}
-      {(role === 'planner') && (
-        <Handle type="source" position={Position.Right} id="planner-out" style={{ background: colors.border, width: 8, height: 8 }} />
-      )}
-      {(role === 'researcher') && (
-        <Handle type="source" position={Position.Right} id="researcher-out" style={{ background: colors.border, width: 8, height: 8 }} />
-      )}
+
+      {/* Status dot */}
+      <span
+        style={{
+          display: 'inline-block',
+          width: 8,
+          height: 8,
+          borderRadius: '50%',
+          backgroundColor: colors.dot,
+          boxShadow: colors.pulse ? `0 0 8px ${colors.dot}` : 'none',
+          marginBottom: 2,
+        }}
+      />
+
+      {/* Label */}
+      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em' }}>
+        {data.label}
+      </span>
+
+      {/* Status text */}
+      <span style={{ fontSize: 8, opacity: 0.7, textTransform: 'uppercase', letterSpacing: '0.1em' }}>
+        {data.status}
+      </span>
+
       {/* Pulse ring when running */}
       {colors.pulse && (
         <motion.div
-          initial={{ scale: 1, opacity: 0.8 }}
-          animate={{ scale: 1.6, opacity: 0 }}
-          transition={{ duration: 1.2, repeat: Infinity, ease: 'easeOut' }}
+          initial={{ scale: 1, opacity: 0.7 }}
+          animate={{ scale: 1.7, opacity: 0 }}
+          transition={{ duration: 1.3, repeat: Infinity, ease: 'easeOut' }}
           style={{
             position: 'absolute',
-            inset: -6,
-            borderRadius: 16,
+            inset: -8,
+            borderRadius: 14,
             border: `2px solid ${colors.border}`,
             pointerEvents: 'none',
           }}
         />
       )}
-      <span style={{ fontSize: 18, filter: colors.glow !== 'none' ? `drop-shadow(${colors.glow})` : 'none' }}>
-        {icon}
-      </span>
-      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em' }}>
-        {data.label}
-      </span>
-      <span style={{ fontSize: 8, opacity: 0.7, textTransform: 'uppercase', letterSpacing: '0.1em' }}>
-        {data.status}
-      </span>
     </motion.div>
   );
 }
@@ -138,57 +159,115 @@ export default function AgentDAGView({ events }) {
   useEffect(() => {
     if (!events || events.length === 0) return;
 
-    // Extract the latest status for each agent from events
     const statusMap = {};
 
     events.forEach((event) => {
       const type = event._type || 'message';
       if (type === 'agent_status' && event.agent && event.status) {
-        // Map agent names: planner, researcher_1, etc.
         const agentName = event.agent;
         if (agentName === 'planner') {
           statusMap.Planner = event.status;
         } else if (agentName.startsWith('researcher')) {
-          // Track individual researcher statuses
-          statusMap[`Researcher_${agentName.split('_')[1]}`] = event.status;
-          // Also set generic Researcher status (use latest)
+          const num = agentName.split('_')[1];
+          statusMap[`Researcher_${num}`] = event.status;
           statusMap.Researcher = event.status;
         } else if (agentName === 'synthesizer') {
           statusMap.Synthesizer = event.status;
         }
       }
-      // Also handle legacy format (agent + status directly)
       if (event.agent && event.status && !event._type) {
         statusMap[event.agent] = event.status;
       }
     });
 
-    // Update node statuses based on events
     setNodes((nds) =>
       nds.map((node) => {
         let newStatus = 'idle';
         if (node.id === 'planner') {
           newStatus = statusMap.Planner || 'idle';
         } else if (node.id.startsWith('researcher')) {
-          // Map researcher1 -> Researcher_1, etc.
           const researcherNum = node.id.replace('researcher', '');
           newStatus = statusMap[`Researcher_${researcherNum}`] || statusMap.Researcher || 'idle';
         } else if (node.id === 'synthesizer') {
           newStatus = statusMap.Synthesizer || 'idle';
         }
 
+        // Animate edges based on node status
         return {
           ...node,
           data: { ...node.data, status: newStatus, role: node.data.role },
         };
       })
     );
-  }, [events, setNodes]);
 
-  const onConnect = (params) => setEdges((eds) => addEdge(params, eds));
+    // Update edge animation based on running state
+    setEdges((eds) =>
+      eds.map((edge) => {
+        const sourceNode = nodes.find((n) => n.id === edge.source);
+        const targetNode = nodes.find((n) => n.id === edge.target);
+        const sourceStatus = sourceNode?.data?.status || 'idle';
+        const targetStatus = targetNode?.data?.status || 'idle';
+        const isFlowing = sourceStatus === 'done' || targetStatus === 'running';
+        return {
+          ...edge,
+          animated: isFlowing,
+          style: {
+            stroke: isFlowing ? '#00d4ff' : '#2a2a3a',
+            strokeWidth: isFlowing ? 2 : 1.5,
+            opacity: isFlowing ? 1 : 0.6,
+          },
+        };
+      })
+    );
+  }, [events, setNodes, setEdges]);
+
+  const onConnect = useCallback((params) => setEdges((eds) => addEdge(params, eds)), [setEdges]);
 
   return (
-    <div style={{ width: '100%', height: 600, background: '#0a0a15', borderRadius: 12, padding: 16, border: '1px solid #1e1e30', fontFamily: "'Space Mono', monospace" }}>
+    <div
+      style={{
+        width: '100%',
+        height: 450,
+        background: '#0a0a15',
+        borderRadius: 12,
+        padding: 12,
+        border: '1px solid #1e1e30',
+        fontFamily: "'Space Mono', monospace",
+        position: 'relative',
+      }}
+    >
+      <style>{`
+        .react-flow__controls {
+          background: rgba(10, 10, 21, 0.85) !important;
+          border: 1px solid #1e1e30 !important;
+          border-radius: 8px !important;
+          box-shadow: none !important;
+          backdrop-filter: blur(8px);
+        }
+        .react-flow__controls button {
+          background: transparent !important;
+          border: none !important;
+          color: #555 !important;
+          width: 24px !important;
+          height: 24px !important;
+        }
+        .react-flow__controls button:hover {
+          background: rgba(0, 212, 255, 0.1) !important;
+          color: #00d4ff !important;
+        }
+        .react-flow__controls button svg {
+          fill: currentColor !important;
+          stroke: currentColor !important;
+        }
+        .react-flow__minimap {
+          background: #0b0f17 !important;
+          border: 1px solid #1e1e30 !important;
+          border-radius: 6px !important;
+        }
+        @media (max-width: 640px) {
+          .react-flow__minimap { display: none !important; }
+        }
+      `}</style>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -197,12 +276,25 @@ export default function AgentDAGView({ events }) {
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
         fitView
-        attributionPosition="bottom-left"
+        fitViewOptions={{ padding: 0.25, maxZoom: 1.1 }}
+        proOptions={{ hideAttribution: true }}
+        minZoom={0.5}
+        maxZoom={1.5}
       >
-        <Background color="#272727" gap={16} />
-        <Controls />
+        <Background color="#1a1a2e" gap={20} size={1} />
+        <Controls showInteractive={false} />
         <MiniMap
-          style={{ backgroundColor: '#18181b', border: '1px solid #3f3f4f' }}
+          style={{ backgroundColor: '#0b0f17', width: 90, height: 60 }}
+          nodeColor={(node) => {
+            const s = node.data?.status || 'idle';
+            if (s === 'running') return '#00d4ff';
+            if (s === 'done') return '#10b981';
+            if (s === 'error') return '#ef4444';
+            return '#3a3a4a';
+          }}
+          maskColor="rgba(10, 10, 21, 0.7)"
+          pannable
+          zoomable
         />
       </ReactFlow>
     </div>
