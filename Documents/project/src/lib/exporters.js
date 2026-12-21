@@ -1,0 +1,395 @@
+// ─── Export Utilities ─────────────────────────────────────────
+
+const downloadBlob = (filename, content, mime) => {
+  const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+const escapeXml = (s) =>
+  String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/'/g, "&apos;")
+    .replace(/"/g, "&quot;");
+
+const badge = (v) =>
+  v === "VERIFIED" ? "✅ VERIFIED" : v === "PARTIAL" ? "⚠️ PARTIAL" : "❌ UNVERIFIED";
+
+const slug = (doc) => (doc.id || "report").replace(/[^a-zA-Z0-9-_]/g, "_");
+
+// ─── Markdown ────────────────────────────────────────────────
+export function toMarkdown(doc) {
+  const lines = [];
+  lines.push(`# Research Report`);
+  lines.push("");
+  lines.push(`**Question:** ${doc.question}`);
+  lines.push(`**Generated:** ${doc.generatedAt}`);
+  lines.push(`**Model:** ${doc.model}`);
+  lines.push(`**Source Diversity Score:** ${doc.metrics.sourceDiversityScore}/100`);
+  lines.push(`**Total Latency:** ${doc.metrics.totalLatencyMs}ms`);
+  lines.push(`**Total Tokens:** ${doc.metrics.totalTokens}`);
+  lines.push("");
+
+  if (doc.summary) {
+    lines.push("## Executive Summary");
+    lines.push("");
+    lines.push(doc.summary);
+    lines.push("");
+  }
+
+  if (doc.findings && doc.findings.length > 0) {
+    lines.push("## Key Findings");
+    lines.push("");
+    doc.findings.forEach((f) => {
+      lines.push(`### ${f.heading} ${badge(f.verification)}`);
+      lines.push("");
+      lines.push(f.body);
+      lines.push("");
+      if (f.sourceUrls && f.sourceUrls.length > 0) {
+        lines.push("**Sources:**");
+        f.sourceUrls.forEach((u) => lines.push(`- ${u}`));
+        lines.push("");
+      }
+    });
+  }
+
+  if (doc.images && doc.images.length > 0) {
+    lines.push("## Factual Images");
+    lines.push("");
+    doc.images.forEach((img) => {
+      lines.push(`![${img.alt}](${img.url})`);
+      lines.push(`*${img.caption} — [source](${img.sourceUrl}) (${img.domain})${img.license ? ` — ${img.license}` : ""}*`);
+      lines.push("");
+    });
+  }
+
+  if (doc.sources && doc.sources.length > 0) {
+    lines.push("## Sources");
+    lines.push("");
+    doc.sources.forEach((s) => {
+      lines.push(`- [${s.title}](${s.url}) — ${s.domain} — ${badge(s.verification)} — ${s.snippet.slice(0, 120)}`);
+    });
+    lines.push("");
+  }
+
+  if (doc.recommendations && doc.recommendations.length > 0) {
+    lines.push("## Recommendations");
+    lines.push("");
+    doc.recommendations.forEach((r) => {
+      lines.push(`### ${r.title} [${r.priority}]`);
+      lines.push("");
+      lines.push(r.rationale);
+      lines.push("");
+      if (r.nextSteps && r.nextSteps.length > 0) {
+        lines.push("**Next Steps:**");
+        r.nextSteps.forEach((ns) => lines.push(`- ${ns}`));
+        lines.push("");
+      }
+    });
+  }
+
+  return lines.join("\n");
+}
+
+// ─── Plain Text ──────────────────────────────────────────────
+export function toText(doc) {
+  const lines = [];
+  lines.push("RESEARCH REPORT");
+  lines.push("=".repeat(60));
+  lines.push("");
+  lines.push(`Question: ${doc.question}`);
+  lines.push(`Generated: ${doc.generatedAt}`);
+  lines.push(`Model: ${doc.model}`);
+  lines.push(`Source Diversity Score: ${doc.metrics.sourceDiversityScore}/100`);
+  lines.push(`Total Latency: ${doc.metrics.totalLatencyMs}ms`);
+  lines.push(`Total Tokens: ${doc.metrics.totalTokens}`);
+  lines.push("");
+
+  if (doc.summary) {
+    lines.push("EXECUTIVE SUMMARY");
+    lines.push("-".repeat(40));
+    lines.push(doc.summary);
+    lines.push("");
+  }
+
+  if (doc.findings && doc.findings.length > 0) {
+    lines.push("KEY FINDINGS");
+    lines.push("-".repeat(40));
+    doc.findings.forEach((f) => {
+      lines.push(`[${f.verification}] ${f.heading}`);
+      lines.push(f.body);
+      if (f.sourceUrls && f.sourceUrls.length > 0) {
+        lines.push("Sources: " + f.sourceUrls.join(", "));
+      }
+      lines.push("");
+    });
+  }
+
+  if (doc.images && doc.images.length > 0) {
+    lines.push("FACTUAL IMAGES");
+    lines.push("-".repeat(40));
+    doc.images.forEach((img) => {
+      lines.push(`Caption: ${img.caption}`);
+      lines.push(`URL: ${img.url}`);
+      lines.push(`Source: ${img.sourceUrl} (${img.domain})${img.license ? " — " + img.license : ""}`);
+      lines.push("");
+    });
+  }
+
+  if (doc.sources && doc.sources.length > 0) {
+    lines.push("SOURCES");
+    lines.push("-".repeat(40));
+    doc.sources.forEach((s) => {
+      lines.push(`${s.title}`);
+      lines.push(`  URL: ${s.url}`);
+      lines.push(`  Domain: ${s.domain} | ${s.verification}`);
+      lines.push(`  ${s.snippet.slice(0, 150)}`);
+      lines.push("");
+    });
+  }
+
+  if (doc.recommendations && doc.recommendations.length > 0) {
+    lines.push("RECOMMENDATIONS");
+    lines.push("-".repeat(40));
+    doc.recommendations.forEach((r) => {
+      lines.push(`[${r.priority}] ${r.title}`);
+      lines.push(r.rationale);
+      if (r.nextSteps && r.nextSteps.length > 0) {
+        r.nextSteps.forEach((ns) => lines.push(`  - ${ns}`));
+      }
+      lines.push("");
+    });
+  }
+
+  return lines.join("\n");
+}
+
+// ─── XML ─────────────────────────────────────────────────────
+export function toXml(doc) {
+  const lines = [];
+  lines.push('<?xml version="1.0" encoding="UTF-8"?>');
+  lines.push("<research>");
+  lines.push(`  <question>${escapeXml(doc.question)}</question>`);
+  lines.push(`  <generatedAt>${escapeXml(doc.generatedAt)}</generatedAt>`);
+  lines.push(`  <model>${escapeXml(doc.model)}</model>`);
+  lines.push(`  <summary>${escapeXml(doc.summary)}</summary>`);
+  lines.push("  <metrics>");
+  lines.push(`    <totalLatencyMs>${doc.metrics.totalLatencyMs}</totalLatencyMs>`);
+  lines.push(`    <totalTokens>${doc.metrics.totalTokens}</totalTokens>`);
+  lines.push(`    <sourceDiversityScore>${doc.metrics.sourceDiversityScore}</sourceDiversityScore>`);
+  lines.push("  </metrics>");
+
+  lines.push("  <findings>");
+  (doc.findings || []).forEach((f) => {
+    lines.push("    <finding>");
+    lines.push(`      <heading>${escapeXml(f.heading)}</heading>`);
+    lines.push(`      <body>${escapeXml(f.body)}</body>`);
+    lines.push(`      <verification>${escapeXml(f.verification)}</verification>`);
+    lines.push("      <sourceUrls>");
+    (f.sourceUrls || []).forEach((u) => lines.push(`        <url>${escapeXml(u)}</url>`));
+    lines.push("      </sourceUrls>");
+    lines.push("    </finding>");
+  });
+  lines.push("  </findings>");
+
+  lines.push("  <images>");
+  (doc.images || []).forEach((img) => {
+    lines.push("    <image>");
+    lines.push(`      <url>${escapeXml(img.url)}</url>`);
+    lines.push(`      <caption>${escapeXml(img.caption)}</caption>`);
+    lines.push(`      <alt>${escapeXml(img.alt)}</alt>`);
+    lines.push(`      <sourceUrl>${escapeXml(img.sourceUrl)}</sourceUrl>`);
+    lines.push(`      <domain>${escapeXml(img.domain)}</domain>`);
+    if (img.license) lines.push(`      <license>${escapeXml(img.license)}</license>`);
+    lines.push("    </image>");
+  });
+  lines.push("  </images>");
+
+  lines.push("  <sources>");
+  (doc.sources || []).forEach((s) => {
+    lines.push("    <source>");
+    lines.push(`      <title>${escapeXml(s.title)}</title>`);
+    lines.push(`      <url>${escapeXml(s.url)}</url>`);
+    lines.push(`      <domain>${escapeXml(s.domain)}</domain>`);
+    lines.push(`      <snippet>${escapeXml(s.snippet)}</snippet>`);
+    lines.push(`      <verification>${escapeXml(s.verification)}</verification>`);
+    lines.push("      <usedBy>");
+    (s.usedBy || []).forEach((u) => lines.push(`        <agent>${escapeXml(u)}</agent>`));
+    lines.push("      </usedBy>");
+    lines.push("    </source>");
+  });
+  lines.push("  </sources>");
+
+  lines.push("  <recommendations>");
+  (doc.recommendations || []).forEach((r) => {
+    lines.push("    <recommendation>");
+    lines.push(`      <title>${escapeXml(r.title)}</title>`);
+    lines.push(`      <rationale>${escapeXml(r.rationale)}</rationale>`);
+    lines.push(`      <priority>${escapeXml(r.priority)}</priority>`);
+    lines.push("      <nextSteps>");
+    (r.nextSteps || []).forEach((ns) => lines.push(`        <step>${escapeXml(ns)}</step>`));
+    lines.push("      </nextSteps>");
+    lines.push("    </recommendation>");
+  });
+  lines.push("  </recommendations>");
+
+  lines.push("</research>");
+  return lines.join("\n");
+}
+
+// ─── HTML (self-contained) ──────────────────────────────────
+export function toHtml(doc) {
+  const esc = (s) => String(s || "").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/&/g, "&amp;");
+  const badgeHtml = (v) =>
+    v === "VERIFIED"
+      ? '<span style="color:#10b981">✅ VERIFIED</span>'
+      : v === "PARTIAL"
+        ? '<span style="color:#f59e0b">⚠️ PARTIAL</span>'
+        : '<span style="color:#ef4444">❌ UNVERIFIED</span>';
+
+  const findingsHtml = (doc.findings || [])
+    .map(
+      (f) => `
+      <div class="finding">
+        <h3>${esc(f.heading)} ${badgeHtml(f.verification)}</h3>
+        <p>${esc(f.body).replace(/\n/g, "<br>")}</p>
+        ${
+          f.sourceUrls && f.sourceUrls.length
+            ? `<div class="sources"><strong>Sources:</strong> ${f.sourceUrls.map((u) => `<a href="${esc(u)}" target="_blank">${esc(u)}</a>`).join(", ")}</div>`
+            : ""
+        }
+      </div>`
+    )
+    .join("");
+
+  const imagesHtml = (doc.images || [])
+    .map(
+      (img) => `
+      <div class="img-card">
+        <img src="${esc(img.url)}" alt="${esc(img.alt)}" loading="lazy" onerror="this.style.display='none'" />
+        <div class="caption">${esc(img.caption)} — <a href="${esc(img.sourceUrl)}" target="_blank">${esc(img.domain)}</a>${img.license ? " — " + esc(img.license) : ""}</div>
+      </div>`
+    )
+    .join("");
+
+  const sourcesHtml = (doc.sources || [])
+    .map(
+      (s) => `
+      <div class="source-card">
+        <a href="${esc(s.url)}" target="_blank">${esc(s.title)}</a> — ${esc(s.domain)} — ${badgeHtml(s.verification)}
+        <p>${esc(s.snippet.slice(0, 200))}</p>
+      </div>`
+    )
+    .join("");
+
+  const recsHtml = (doc.recommendations || [])
+    .map(
+      (r) => `
+      <div class="rec-card">
+        <h4>${esc(r.title)} <span class="priority">${esc(r.priority)}</span></h4>
+        <p>${esc(r.rationale)}</p>
+        ${
+          r.nextSteps && r.nextSteps.length
+            ? `<ul>${r.nextSteps.map((ns) => `<li>${esc(ns)}</li>`).join("")}</ul>`
+            : ""
+        }
+      </div>`
+    )
+    .join("");
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Research Report — ${esc(doc.question)}</title>
+<style>
+  body { font-family: "Space Mono", monospace, sans-serif; background: #05050d; color: #ccc; margin: 0; padding: 24px; max-width: 900px; margin: 0 auto; }
+  h1 { color: #eee; font-size: 24px; }
+  h2 { color: #00d4ff; font-size: 16px; margin-top: 24px; border-bottom: 1px solid #1e1e30; padding-bottom: 8px; }
+  h3 { color: #a855f7; font-size: 14px; margin-top: 16px; }
+  h4 { color: #ff6b35; font-size: 13px; }
+  .meta { font-size: 11px; color: #555; margin-bottom: 24px; }
+  .finding { background: #0d0d18; border: 1px solid #1e1e30; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+  .img-card { background: #0a0a15; border: 1px solid #1e1e30; border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
+  .img-card img { width: 100%; height: 200px; object-fit: cover; display: block; }
+  .caption { padding: 8px 12px; font-size: 9px; color: #888; }
+  .source-card { background: #0a0a15; border: 1px solid #1e1e30; border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; font-size: 10px; }
+  .source-card a { color: #00d4ff; text-decoration: none; }
+  .source-card p { color: #777; font-size: 9px; margin-top: 4px; }
+  .rec-card { background: #0d0d18; border: 1px solid #a855f744; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+  .priority { font-size: 9px; color: #ff6b35; margin-left: 8px; }
+  .images-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  .sources-list { display: flex; flex-direction: column; gap: 8px; }
+  @media print {
+    body { background: white; color: black; }
+    .finding, .img-card, .source-card, .rec-card { border-color: #ccc; background: white; }
+    h1, h2, h3, h4 { color: black; }
+  }
+</style>
+</head>
+<body>
+  <h1>Research Report</h1>
+  <div class="meta">
+    <strong>Question:</strong> ${esc(doc.question)}<br>
+    <strong>Generated:</strong> ${esc(doc.generatedAt)}<br>
+    <strong>Model:</strong> ${esc(doc.model)}<br>
+    <strong>Source Diversity Score:</strong> ${doc.metrics.sourceDiversityScore}/100<br>
+    <strong>Total Latency:</strong> ${doc.metrics.totalLatencyMs}ms | <strong>Total Tokens:</strong> ${doc.metrics.totalTokens}
+  </div>
+
+  ${doc.summary ? `<h2>Executive Summary</h2><p>${esc(doc.summary).replace(/\n/g, "<br>")}</p>` : ""}
+
+  ${doc.findings && doc.findings.length ? `<h2>Key Findings</h2>${findingsHtml}` : ""}
+
+  ${doc.images && doc.images.length ? `<h2>Factual Images</h2><div class="images-grid">${imagesHtml}</div>` : ""}
+
+  ${doc.sources && doc.sources.length ? `<h2>Sources</h2><div class="sources-list">${sourcesHtml}</div>` : ""}
+
+  ${doc.recommendations && doc.recommendations.length ? `<h2>Recommendations</h2>${recsHtml}` : ""}
+</body>
+</html>`;
+}
+
+// ─── Download Dispatcher ─────────────────────────────────────
+export function downloadDocument(doc, format) {
+  const base = `research-${slug(doc)}`;
+  if (format === "md") return downloadBlob(`${base}.md`, toMarkdown(doc), "text/markdown");
+  if (format === "txt") return downloadBlob(`${base}.txt`, toText(doc), "text/plain");
+  if (format === "json") return downloadBlob(`${base}.json`, toJson(doc), "application/json");
+  if (format === "xml") return downloadBlob(`${base}.xml`, toXml(doc), "application/xml");
+  if (format === "html") return downloadBlob(`${base}.html`, toHtml(doc), "text/html");
+  if (format === "csv") return downloadBlob(`${base}.csv`, toCsv(doc), "text/csv");
+}
+
+export function toJson(doc) {
+  return JSON.stringify(doc, null, 2);
+}
+
+export function toCsv(doc) {
+  const rows = ["Title,URL,Domain,Verification,Priority"];
+  (doc.sources || []).forEach((s) => {
+    rows.push(`"${(s.title || "").replace(/"/g, '""')}","${s.url}","${s.domain}","${s.verification}",""`);
+  });
+  (doc.recommendations || []).forEach((r) => {
+    rows.push(`"${(r.title || "").replace(/"/g, '""')}","","","${r.priority}","${r.priority}"`);
+  });
+  return rows.join("\n");
+}
+
+export const EXPORT_FORMATS = [
+  { value: "md", label: "Markdown (.md)" },
+  { value: "txt", label: "Plain Text (.txt)" },
+  { value: "json", label: "JSON (.json)" },
+  { value: "xml", label: "XML (.xml)" },
+  { value: "html", label: "HTML (.html)" },
+  { value: "csv", label: "CSV (.csv)" },
+];

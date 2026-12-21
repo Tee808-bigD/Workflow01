@@ -267,6 +267,9 @@ export default function App() {
   const [reasoningCollapsed, setReasoningCollapsed] = useState(true);
   const [verificationBadges, setVerificationBadges] = useState([]);
   const [sourceDiversityScore, setSourceDiversityScore] = useState(null);
+  const [researchDocument, setResearchDocument] = useState(null);
+  const [activeTab, setActiveTab] = useState("trace");
+  const [exportFormat, setExportFormat] = useState("md");
 
   const abortRef = useRef(null);
 
@@ -299,6 +302,8 @@ export default function App() {
     setReasoningCollapsed(true);
     setVerificationBadges([]);
     setSourceDiversityScore(null);
+    setResearchDocument(null);
+    setActiveTab("trace");
     setTrustDiversity(0);
     setEchoChamber(false);
     setTrustDomains([]);
@@ -382,6 +387,10 @@ export default function App() {
             setEchoChamber(payload.echoChamber);
             setTrustDomains(payload.domains || []);
             setTrustDiversity(payload.diversity);
+          }
+
+          if (event === "document") {
+            setResearchDocument(payload);
           }
 
           if (event === "agent_status") {
@@ -512,6 +521,16 @@ export default function App() {
 
         textarea:focus { outline: none; }
         textarea::placeholder { color: #333; }
+
+        @media print {
+          body * { visibility: hidden; }
+          #printable-research-doc, #printable-research-doc * { visibility: visible; }
+          #printable-research-doc { position: absolute; inset: 0; background: white; color: black; padding: 24px; }
+          .no-print { display: none !important; }
+          a[href]::after { content: " (" attr(href) ")"; font-size: 11px; color: #555; }
+          .finding { break-inside: avoid; page-break-inside: avoid; }
+          img { max-width: 100%; height: auto; page-break-inside: avoid; }
+        }
       `}</style>
 
       <div
@@ -1287,6 +1306,245 @@ export default function App() {
             }}
           >
             Verification badges: ✅ VERIFIED · ⚠️ PARTIAL · ❌ UNVERIFIED
+          </div>
+        )}
+
+        {/* Export Toolbar */}
+        {isComplete && researchDocument && (
+          <div
+            style={{
+              marginTop: 24,
+              background: "#0d0d18",
+              border: "1px solid #1e1e30",
+              borderRadius: 12,
+              padding: "16px 20px",
+              fontFamily: "'Space Mono', monospace",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 12,
+                marginBottom: 12,
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 11,
+                  color: "#00d4ff",
+                  letterSpacing: "0.1em",
+                  fontWeight: 700,
+                }}
+              >
+                EXPORT RESEARCH REPORT
+              </span>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <select
+                  value={exportFormat}
+                  onChange={(e) => setExportFormat(e.target.value)}
+                  style={{
+                    background: "#0a0a15",
+                    color: "#ccc",
+                    border: "1px solid #1e1e30",
+                    borderRadius: 6,
+                    padding: "8px 12px",
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 10,
+                    cursor: "pointer",
+                  }}
+                >
+                  <option value="md">Markdown (.md)</option>
+                  <option value="txt">Plain Text (.txt)</option>
+                  <option value="json">JSON (.json)</option>
+                  <option value="xml">XML (.xml)</option>
+                  <option value="html">HTML (.html)</option>
+                  <option value="csv">CSV (.csv)</option>
+                </select>
+                <button
+                  onClick={async () => {
+                    const { downloadDocument } = await import("./src/lib/exporters.js");
+                    downloadDocument(researchDocument, exportFormat);
+                  }}
+                  style={{
+                    background: "#00d4ff",
+                    color: "#000",
+                    border: "none",
+                    borderRadius: 6,
+                    padding: "8px 16px",
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  DOWNLOAD
+                </button>
+                <button
+                  onClick={() => {
+                    const el = document.getElementById("printable-research-doc");
+                    if (el) {
+                      el.style.display = "block";
+                      window.print();
+                      setTimeout(() => (el.style.display = "none"), 500);
+                    }
+                  }}
+                  style={{
+                    background: "#a855f7",
+                    color: "#fff",
+                    border: "none",
+                    borderRadius: 6,
+                    padding: "8px 16px",
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  PRINT / PDF
+                </button>
+              </div>
+            </div>
+
+            {/* Tab selector */}
+            <div style={{ display: "flex", gap: 4, marginBottom: 12 }}>
+              {[
+                { id: "trace", label: "TRACE" },
+                { id: "reasoning", label: "REASONING" },
+                { id: "sources", label: "SOURCES & IMAGES" },
+                { id: "document", label: "DOCUMENT PREVIEW" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  style={{
+                    background: activeTab === tab.id ? "#00d4ff22" : "transparent",
+                    color: activeTab === tab.id ? "#00d4ff" : "#555",
+                    border: activeTab === tab.id ? "1px solid #00d4ff44" : "1px solid #1e1e30",
+                    borderRadius: 6,
+                    padding: "6px 12px",
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 9,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Document Preview (hidden until printed) */}
+            <div
+              id="printable-research-doc"
+              style={{
+                display: activeTab === "document" ? "block" : "none",
+                background: "#fff",
+                color: "#000",
+                padding: 24,
+                borderRadius: 8,
+                fontFamily: "Georgia, serif",
+                fontSize: 13,
+                lineHeight: 1.7,
+              }}
+            >
+              <h1 style={{ fontFamily: "'Space Mono', monospace", fontSize: 20, color: "#000", borderBottom: "2px solid #00d4ff", paddingBottom: 8 }}>
+                Research Report
+              </h1>
+              <div style={{ fontSize: 11, color: "#555", marginBottom: 20, fontFamily: "'Space Mono', monospace" }}>
+                <strong>Question:</strong> {researchDocument.question}<br />
+                <strong>Generated:</strong> {researchDocument.generatedAt}<br />
+                <strong>Model:</strong> {researchDocument.model}<br />
+                <strong>Source Diversity Score:</strong> {researchDocument.metrics.sourceDiversityScore}/100<br />
+                <strong>Total Latency:</strong> {researchDocument.metrics.totalLatencyMs}ms | <strong>Total Tokens:</strong> {researchDocument.metrics.totalTokens}
+              </div>
+
+              {researchDocument.summary && (
+                <>
+                  <h2 style={{ fontFamily: "'Space Mono', monospace", fontSize: 14, color: "#000", marginTop: 16, borderBottom: "1px solid #ccc", paddingBottom: 4 }}>Executive Summary</h2>
+                  <p style={{ whiteSpace: "pre-wrap" }}>{researchDocument.summary}</p>
+                </>
+              )}
+
+              {researchDocument.findings && researchDocument.findings.length > 0 && (
+                <>
+                  <h2 style={{ fontFamily: "'Space Mono', monospace", fontSize: 14, color: "#000", marginTop: 16, borderBottom: "1px solid #ccc", paddingBottom: 4 }}>Key Findings</h2>
+                  {researchDocument.findings.map((f, i) => (
+                    <div key={i} style={{ marginBottom: 16, padding: "12px 16px", background: "#f8f9fa", borderRadius: 6, borderLeft: "3px solid #00d4ff" }}>
+                      <h3 style={{ fontFamily: "'Space Mono', monospace", fontSize: 12, color: "#000", marginBottom: 6 }}>
+                        {f.heading} {f.verification === "VERIFIED" ? "✅" : f.verification === "PARTIAL" ? "⚠️" : "❌"} {f.verification}
+                      </h3>
+                      <p style={{ whiteSpace: "pre-wrap", fontSize: 12 }}>{f.body}</p>
+                      {f.sourceUrls && f.sourceUrls.length > 0 && (
+                        <div style={{ fontSize: 10, color: "#555", marginTop: 6 }}>
+                          <strong>Sources:</strong> {f.sourceUrls.map((u, j) => (
+                            <span key={j}>
+                              <a href={u} target="_blank" rel="noopener noreferrer" style={{ color: "#00d4ff" }}>{u}</a>{j < f.sourceUrls.length - 1 ? ", " : ""}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
+
+              {researchDocument.images && researchDocument.images.length > 0 && (
+                <>
+                  <h2 style={{ fontFamily: "'Space Mono', monospace", fontSize: 14, color: "#000", marginTop: 16, borderBottom: "1px solid #ccc", paddingBottom: 4 }}>Factual Images</h2>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12, marginBottom: 16 }}>
+                    {researchDocument.images.map((img, i) => (
+                      <div key={i} style={{ background: "#f8f9fa", borderRadius: 6, overflow: "hidden" }}>
+                        <img src={img.url} alt={img.alt} style={{ width: "100%", height: 150, objectFit: "cover" }} loading="lazy" />
+                        <div style={{ padding: "6px 8px", fontSize: 9, color: "#555" }}>
+                          {img.caption} — <a href={img.sourceUrl} target="_blank" rel="noopener noreferrer" style={{ color: "#00d4ff" }}>{img.domain}</a>
+                          {img.license && ` — ${img.license}`}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {researchDocument.sources && researchDocument.sources.length > 0 && (
+                <>
+                  <h2 style={{ fontFamily: "'Space Mono', monospace", fontSize: 14, color: "#000", marginTop: 16, borderBottom: "1px solid #ccc", paddingBottom: 4 }}>Sources</h2>
+                  {researchDocument.sources.map((s, i) => (
+                    <div key={i} style={{ marginBottom: 8, padding: "8px 12px", background: "#f8f9fa", borderRadius: 4, fontSize: 11 }}>
+                      <a href={s.url} target="_blank" rel="noopener noreferrer" style={{ color: "#00d4ff", fontWeight: 700 }}>{s.title}</a>
+                      <span style={{ color: "#555", marginLeft: 8, fontSize: 9 }}>{s.domain} — {s.verification === "VERIFIED" ? "✅ VERIFIED" : s.verification === "PARTIAL" ? "⚠️ PARTIAL" : "❌ UNVERIFIED"}</span>
+                      <p style={{ fontSize: 10, color: "#666", marginTop: 4, whiteSpace: "pre-wrap" }}>{s.snippet.slice(0, 200)}</p>
+                    </div>
+                  ))}
+                </>
+              )}
+
+              {researchDocument.recommendations && researchDocument.recommendations.length > 0 && (
+                <>
+                  <h2 style={{ fontFamily: "'Space Mono', monospace", fontSize: 14, color: "#000", marginTop: 16, borderBottom: "1px solid #ccc", paddingBottom: 4 }}>Recommendations</h2>
+                  {researchDocument.recommendations.map((r, i) => (
+                    <div key={i} style={{ marginBottom: 12, padding: "12px 16px", background: "#f8f9fa", borderRadius: 6, borderLeft: "3px solid #a855f7" }}>
+                      <h4 style={{ fontFamily: "'Space Mono', monospace", fontSize: 12, color: "#000", marginBottom: 4 }}>
+                        {r.title} <span style={{ fontSize: 9, color: "#ff6b35" }}>[{r.priority}]</span>
+                      </h4>
+                      <p style={{ fontSize: 11, whiteSpace: "pre-wrap" }}>{r.rationale}</p>
+                      {r.nextSteps && r.nextSteps.length > 0 && (
+                        <ul style={{ fontSize: 10, marginTop: 6, paddingLeft: 16 }}>
+                          {r.nextSteps.map((ns, j) => (
+                            <li key={j} style={{ marginBottom: 2 }}>{ns}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
           </div>
         )}
 
