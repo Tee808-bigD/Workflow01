@@ -14,3 +14,4 @@ venv/
 .agents/
 test_ws.py
 .DS_Store
+skills-lock.json
