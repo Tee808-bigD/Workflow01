@@ -1,6 +1,9 @@
 // netlify/functions/step.mjs
 const NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
-const MODEL = "qwen/qwen4-35b-a3b";
+// Fast NVIDIA NIM model. Override with NVIDIA_MODEL if you want another one.
+// Note: qwen/qwen4-35b-a3b can take 60-80s per call, which exceeds the Netlify
+// function time limit and cuts the stream before any result is sent.
+const MODEL = process.env.NVIDIA_MODEL || "nvidia/nemotron-3.5-lightning-30b-a3b";
 
 // ─── Search provider env check (presence only, never prints the key) ──
 const SEARCH_ENV = {
@@ -167,6 +170,7 @@ function stripHtml(s) {
 
 const SEARCH_TIMEOUT_MS = 8000;
 const DDG_TIMEOUT_MS = 4000;
+const WIKI_USER_AGENT = "ResearchSwarm/1.0 (https://reserchswarm.netlify.app; research agent)";
 
 function emitSearchTrace(emit, agent, provider, status, error, resultsCount = 0, imagesCount = 0) {
   if (!emit) return;
@@ -302,7 +306,7 @@ async function braveRequest(query, count, signal) {
 
 async function wikipediaRequest(query, count, signal) {
   const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=${count}&format=json&origin=*`;
-  const res = await fetch(wikiUrl, { signal });
+  const res = await fetch(wikiUrl, { headers: { "User-Agent": WIKI_USER_AGENT, Accept: "application/json" }, signal });
   const status = res.status;
   if (!res.ok) {
     let text = "";
@@ -322,7 +326,7 @@ async function wikipediaRequest(query, count, signal) {
 
 async function wikipediaImageRequest(query, count, signal) {
   const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=${Math.max(count, 2)}&format=json&origin=*`;
-  const searchRes = await fetch(searchUrl, { signal });
+  const searchRes = await fetch(searchUrl, { headers: { "User-Agent": WIKI_USER_AGENT, Accept: "application/json" }, signal });
   const status = searchRes.status;
   if (!searchRes.ok) {
     let text = "";
@@ -334,7 +338,7 @@ async function wikipediaImageRequest(query, count, signal) {
   const pages = await Promise.all(
     titles.map(async (title) => {
       const imgUrl = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(title)}&prop=pageimages&format=json&pithumbsize=300&origin=*`;
-      const imgRes = await fetch(imgUrl, { signal });
+      const imgRes = await fetch(imgUrl, { headers: { "User-Agent": WIKI_USER_AGENT, Accept: "application/json" }, signal });
       if (!imgRes.ok) return null;
       const imgData = await imgRes.json();
       const page = Object.values(imgData.query?.pages || {})[0];
@@ -353,7 +357,7 @@ async function wikipediaImageRequest(query, count, signal) {
 
 async function openverseRequest(query, count, signal) {
   const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${count}`;
-  const res = await fetch(url, { headers: { Accept: "application/json" }, signal });
+  const res = await fetch(url, { headers: { Accept: "application/json", "User-Agent": WIKI_USER_AGENT }, signal });
   const status = res.status;
   if (!res.ok) {
     let text = "";
@@ -765,7 +769,7 @@ async function handlePlan(payload, emit, signal) {
     { role: "user", content: question },
   ];
 
-  const { text, usage } = await streamQwen(messages, { thinking: false, deepThinking, max_tokens: 300, temperature: 0.4, agent: "planner", emit, signal }, emit, signal);
+  const { text, usage } = await streamQwen(messages, { thinking: false, deepThinking, max_tokens: 600, temperature: 0.4, agent: "planner", emit, signal }, emit, signal);
   const plannerLatencyMs = Date.now() - pStart;
 
   const parsed = parseJSON(text) || {};
@@ -864,7 +868,7 @@ async function handleResearch(payload, emit, signal) {
         { role: "system", content: "You are a Researcher agent covering one mainstream and one counter angle. Analyze the compact search results and provide concise structured findings (bullet points, key facts, caveats) for each angle. Cite sources by domain. Note conflicts or low diversity. Do not fabricate URLs. Base findings ONLY on provided results." },
         { role: "user", content: `Main question: ${question}\nAngles:\n1. [MAINSTREAM] ${a0.query}\n2. [COUNTER] ${a1.query}\n\nSearch results (max 3, 400 chars each):\n${searchContext}` },
       ],
-      { thinking: false, deepThinking, max_tokens: 300, temperature: 0.4, agent: agentName, emit, signal },
+      { thinking: false, deepThinking, max_tokens: 450, temperature: 0.4, agent: agentName, emit, signal },
       emit,
       signal
     );
@@ -950,7 +954,7 @@ async function handleSynthesize(payload, emit, signal) {
     },
   ];
 
-  const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: 700, temperature: 0.4, agent: "synthesizer", emit, signal }, emit, signal);
+  const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: 900, temperature: 0.4, agent: "synthesizer", emit, signal }, emit, signal);
   const synthText = synthOut.text;
   const synthUsage = synthOut.usage || {};
   const synthLatencyMs = Date.now() - synStart;

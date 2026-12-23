@@ -29,7 +29,7 @@ Each action is a separate request, so no single request runs the whole pipeline.
 |-------|-----------|
 | Frontend | React 18, Vite 8, React Flow 11, Framer Motion 11 |
 | Backend | Netlify Functions (Node, ESM) |
-| LLM | NVIDIA NIM (`qwen/qwen4-35b-a3b`), streamed with usage reporting |
+| LLM | NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b` by default, set `NVIDIA_MODEL` to change), streamed with usage reporting |
 | Search | Tavily, Brave, Wikipedia REST + pageimages, Openverse, DuckDuckGo HTML (last resort) |
 | Tests | Node built-in test runner (`node --test`) |
 
@@ -56,6 +56,7 @@ Copy `.env.example` to `.env` and fill the values you need.
 | Variable | Required | Purpose |
 |----------|----------|---------|
 | `NVIDIA_API_KEY` | Yes | NVIDIA NIM chat completions |
+| `NVIDIA_MODEL` | No | Model ID on NVIDIA NIM. Default: `nvidia/nemotron-3.5-lightning-30b-a3b`. Slow models like `qwen/qwen4-35b-a3b` can take 60-80 s per call and hit the Netlify function time limit. |
 | `TAVILY_API_KEY` | No | Tavily search (tried first) |
 | `BRAVE_API_KEY` | No | Brave search (tried second) |
 | `ACCESS_TOKEN` | No | If set, requests must send `x-access-token` |

@@ -25,6 +25,7 @@ Set these in Netlify: Site settings → Environment variables.
 | Variable | Required | Notes |
 |----------|----------|-------|
 | `NVIDIA_API_KEY` | Yes | NVIDIA NIM chat completions key |
+| `NVIDIA_MODEL` | No | NVIDIA NIM model ID. Default: `nvidia/nemotron-3.5-lightning-30b-a3b`. Do not use `qwen/qwen4-35b-a3b` on Netlify: each call can take 60-80 s and gets cut by the function time limit. |
 | `TAVILY_API_KEY` | No | Search provider. Without it or Brave, the function uses Wikipedia/Openverse/DuckDuckGo. |
 | `BRAVE_API_KEY` | No | Used only when `TAVILY_API_KEY` is not set |
 | `ACCESS_TOKEN` | No | If set, callers must send `x-access-token` |
@@ -66,7 +67,7 @@ npm run build
 
 - Each action (`plan`, `research`, `synthesize`) is one function call. The frontend runs the three researchers in parallel, with at most 2 research requests at once.
 - Search fetches use short timeouts (8 s per provider, 4 s for DuckDuckGo) and LLM retries use short delays (400 ms and 900 ms).
-- The function streams its response over SSE. Netlify's synchronous function time limit still applies; keep the model outputs short if runs hit the limit.
+- The function streams its response over SSE, but each function call still has a wall-clock limit (about 30-60 s). The default model finishes each step in about 5-15 s. A very slow model is cut off mid-stream before it emits any result, which shows up as `All researchers failed`.
 
 ## Request Protection
 
@@ -96,4 +97,4 @@ localStorage.setItem("rs_access_token", "your-token")
 | `429 Rate limit exceeded` | More than 20 requests per minute from one IP | Wait for `Retry-After` seconds, then retry. |
 | `401 Unauthorized` | `ACCESS_TOKEN` is set but the request has no valid `x-access-token` | Set `rs_access_token` in `localStorage` in the browser console. |
 | `413 Request body too large` | Question or payload over 16 KB | Send a shorter question. |
-| Run stops before the report | Function hit the Netlify timeout | Retry, or lower model token limits in `step.mjs`. |
+| Run stops before the report, or `All researchers failed` with sources found | The model is too slow and the Netlify function limit cuts the stream before `research_result` | Keep the default `NVIDIA_MODEL`, or set a faster model in Netlify. Check that the plan and research calls finish in under 30 s. |
