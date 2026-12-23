@@ -954,7 +954,7 @@ async function handleSynthesize(payload, emit, signal) {
     },
   ];
 
-  const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: 900, temperature: 0.4, agent: "synthesizer", emit, signal }, emit, signal);
+  const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: 750, temperature: 0.4, agent: "synthesizer", emit, signal }, emit, signal);
   const synthText = synthOut.text;
   const synthUsage = synthOut.usage || {};
   const synthLatencyMs = Date.now() - synStart;
