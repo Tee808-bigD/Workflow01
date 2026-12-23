@@ -55,7 +55,7 @@ class WindowLimiter {
   private active = 0;
   private lastStart = 0;
   private timestamps: number[] = [];
-  constructor(private maxConcurrent = 3, private minGapMs = 350, private maxPerMinute = 30) {}
+  constructor(private maxConcurrent = 2, private minGapMs = 500, private maxPerMinute = 25) {}
 
   async acquire(signal?: AbortSignal) {
     while (true) {
@@ -107,7 +107,7 @@ export function useSwarmOrchestrator() {
   const [deepThinking, setDeepThinking] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
-  const limiterRef = useRef<WindowLimiter>(new WindowLimiter(3, 350, 30));
+  const limiterRef = useRef<WindowLimiter>(new WindowLimiter(2, 500, 25));
 
   const resetState = useCallback(() => {
     setEvents([]);
@@ -238,7 +238,7 @@ export function useSwarmOrchestrator() {
       // Step 2: research staggered through limiter
       const researchResults: any[] = new Array(subtasks.length);
       const runOne = async (subtask: any, index: number) => {
-        await sleep(index * 350, signal);
+        await sleep(index * 500, signal);
         const release = await limiter.acquire(signal);
         try {
           const res = await fetch(API_URL, {
@@ -262,6 +262,10 @@ export function useSwarmOrchestrator() {
       await Promise.all(subtasks.map((subtask: any, i: number) => runOne(subtask, i)));
 
       const validResults = researchResults.filter(Boolean);
+
+      if (validResults.length === 0) {
+        throw new Error("All researchers failed. No valid research results to synthesize.");
+      }
 
       // Step 3: synthesize
       const synthRes = await fetch(API_URL, {

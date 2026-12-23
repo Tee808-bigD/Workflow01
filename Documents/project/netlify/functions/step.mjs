@@ -485,19 +485,34 @@ async function handleResearch(payload, emit, signal) {
 
   emit("trace", { agent: agentName, text: `Found ${searchResults.length} sources, ${compactImages.length} images` });
 
-  const res = await streamQwen(
-    [
-      { role: "system", content: "You are a Researcher agent covering one mainstream and one counter angle. Analyze the compact search results and provide concise structured findings (bullet points, key facts, caveats) for each angle. Cite sources by domain. Note conflicts or low diversity. Do not fabricate URLs. Base findings ONLY on provided results." },
-      { role: "user", content: `Main question: ${question}\nAngles:\n1. [MAINSTREAM] ${a0.query}\n2. [COUNTER] ${a1.query}\n\nSearch results (max 3, 400 chars each):\n${searchContext}` },
-    ],
-    { thinking: false, deepThinking, max_tokens: 350, temperature: 0.4, agent: agentName, emit, signal },
-    emit,
-    signal
-  );
+  let res = "";
+  let researcherFailed = false;
+  try {
+    res = await streamQwen(
+      [
+        { role: "system", content: "You are a Researcher agent covering one mainstream and one counter angle. Analyze the compact search results and provide concise structured findings (bullet points, key facts, caveats) for each angle. Cite sources by domain. Note conflicts or low diversity. Do not fabricate URLs. Base findings ONLY on provided results." },
+        { role: "user", content: `Main question: ${question}\nAngles:\n1. [MAINSTREAM] ${a0.query}\n2. [COUNTER] ${a1.query}\n\nSearch results (max 3, 400 chars each):\n${searchContext}` },
+      ],
+      { thinking: false, deepThinking, max_tokens: 350, temperature: 0.4, agent: agentName, emit, signal },
+      emit,
+      signal
+    );
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    researcherFailed = true;
+    if (searchResults.length > 0) {
+      res = searchResults
+        .map((r, i) => `- ${r.title} (${r.domain}): ${String(r.snippet || "").slice(0, 200)}`)
+        .join("\n");
+    } else {
+      res = "No search results were available and the language model failed. This researcher produced no findings.";
+    }
+    emit("trace", { agent: agentName, text: `Model failed (${err?.message || err}); using fallback summary` });
+  }
 
   const latencyMs = Date.now() - rStart;
   emit("trace", { agent: agentName, text: `Completed in ${latencyMs}ms (${searchResults.length} sources)` });
-  emit("agent_status", { agent: agentName, status: "done", latencyMs });
+  emit("agent_status", { agent: agentName, status: researcherFailed ? "error" : "done", latencyMs });
 
   emit("research_result", {
     index: subtaskId,

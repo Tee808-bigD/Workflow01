@@ -1374,25 +1374,8 @@ export default function App() {
         )}
 
 
-        {/* Metrics panel - only show when metrics have data */}
-        {metrics && (
-          <div
-            style={{
-              position: 'fixed',
-              bottom: 24,
-              right: 24,
-              background: '#0a0a15',
-              border: '1px solid #1e1e30',
-              borderRadius: 12,
-              padding: '20px',
-              fontFamily: "'Space Mono', monospace",
-              zIndex: 999,
-              minWidth: 300,
-            }}
-          >
-            <MetricsPanel metrics={metrics} />
-          </div>
-        )}
+        {/* Metrics pop-up: button shows when metrics have data */}
+        <MetricsPanel metrics={metrics} />
 
       </div>
     </>
