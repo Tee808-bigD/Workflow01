@@ -2,6 +2,24 @@ import { useState, useRef, useCallback } from "react";
 
 const API_URL = import.meta.env.VITE_API_URL || "/api/step";
 
+function apiHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    const token = localStorage.getItem("rs_access_token");
+    if (token) headers["x-access-token"] = token;
+  } catch {}
+  return headers;
+}
+
+async function readError(res: Response, fallback: string) {
+  try {
+    const data = await res.json();
+    if (data?.error) return `${fallback}: ${data.error}`;
+    if (data?.message) return `${fallback}: ${data.message}`;
+  } catch {}
+  return fallback;
+}
+
 async function readSSE(res: Response, onEvent: (event: string, payload: any) => void, signal?: AbortSignal) {
   if (!res.body) throw new Error("No response body");
   const reader = res.body.getReader();
@@ -108,6 +126,9 @@ export function useSwarmOrchestrator() {
 
   const abortRef = useRef<AbortController | null>(null);
   const limiterRef = useRef<WindowLimiter>(new WindowLimiter(2, 500, 25));
+  const runStartRef = useRef(0);
+  const plannerUsageRef = useRef<any>({});
+  const plannerLatencyRef = useRef(0);
 
   const resetState = useCallback(() => {
     setEvents([]);
@@ -198,6 +219,7 @@ export function useSwarmOrchestrator() {
       setErrorMessage(payload.message || "An error occurred");
     }
     if (event === "done") {
+      if (payload?.final === false) return;
       setIsRunning(false);
       setIsComplete(true);
       setSynthComplete(true);
@@ -215,20 +237,27 @@ export function useSwarmOrchestrator() {
     abortRef.current = new AbortController();
     const signal = abortRef.current.signal;
     const limiter = limiterRef.current;
+    runStartRef.current = Date.now();
+    plannerUsageRef.current = {};
+    plannerLatencyRef.current = 0;
 
     try {
       // Step 1: combined plan
       const planRes = await fetch(API_URL, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: apiHeaders(),
         body: JSON.stringify({ action: "plan", payload: { question: question.trim(), deepThinking } }),
         signal,
       });
-      if (!planRes.ok) throw new Error(`Plan failed (${planRes.status})`);
+      if (!planRes.ok) throw new Error(await readError(planRes, `Plan failed (${planRes.status})`));
       let subtasks: any[] = [];
       await readSSE(planRes, (event, payload) => {
         forward(event, payload);
-        if (event === "planner_subtasks") subtasks = payload.subtasks || [];
+        if (event === "planner_subtasks") {
+          subtasks = payload.subtasks || [];
+          plannerUsageRef.current = payload.usage || {};
+          plannerLatencyRef.current = payload.latencyMs || 0;
+        }
       }, signal);
 
       if (!subtasks || subtasks.length === 0) {
@@ -243,11 +272,11 @@ export function useSwarmOrchestrator() {
         try {
           const res = await fetch(API_URL, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: apiHeaders(),
             body: JSON.stringify({ action: "research", payload: { question: question.trim(), subtask, angles: subtask.angles, deepThinking } }),
             signal,
           });
-          if (!res.ok) throw new Error(`Research failed (${res.status})`);
+          if (!res.ok) throw new Error(await readError(res, `Research failed (${res.status})`));
           let result: any = null;
           await readSSE(res, (event, payload) => {
             forward(event, payload);
@@ -270,11 +299,22 @@ export function useSwarmOrchestrator() {
       // Step 3: synthesize
       const synthRes = await fetch(API_URL, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "synthesize", payload: { question: question.trim(), research: validResults, partial: validResults.length < subtasks.length, deepThinking } }),
+        headers: apiHeaders(),
+        body: JSON.stringify({
+          action: "synthesize",
+          payload: {
+            question: question.trim(),
+            research: validResults,
+            partial: validResults.length < subtasks.length,
+            deepThinking,
+            start: runStartRef.current,
+            plannerUsage: plannerUsageRef.current,
+            plannerLatencyMs: plannerLatencyRef.current,
+          },
+        }),
         signal,
       });
-      if (!synthRes.ok) throw new Error(`Synthesize failed (${synthRes.status})`);
+      if (!synthRes.ok) throw new Error(await readError(synthRes, `Synthesize failed (${synthRes.status})`));
       await readSSE(synthRes, (event, payload) => {
         forward(event, payload);
       }, signal);

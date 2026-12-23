@@ -4,8 +4,6 @@ import AgentDAGView from "./src/components/AgentDAGView.jsx";
 import TracePanel from "./src/components/TracePanel.jsx";
 import MetricsPanel from "./src/components/MetricsPanel.jsx";
 
-const API_URL = import.meta.env.VITE_API_URL || "/api/swarm";
-
 const AGENTS = [
   {
     id: "Planner",

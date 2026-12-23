@@ -35,9 +35,12 @@ const server = createServer(async (req, res) => {
     const controller = new AbortController();
     res.on("close", () => controller.abort());
 
+    const headers = { "Content-Type": "application/json" };
+    if (req.headers["x-access-token"]) headers["x-access-token"] = String(req.headers["x-access-token"]);
+    if (req.headers["origin"]) headers["origin"] = String(req.headers["origin"]);
     const request = new Request("http://localhost:8888/api/step", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body,
       signal: controller.signal,
     });

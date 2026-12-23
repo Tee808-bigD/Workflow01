@@ -2,6 +2,15 @@
 const NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 const MODEL = "qwen/qwen4-35b-a3b";
 
+// ─── Search provider env check (presence only, never prints the key) ──
+const SEARCH_ENV = {
+  TAVILY_API_KEY: Boolean(process.env.TAVILY_API_KEY),
+  BRAVE_API_KEY: Boolean(process.env.BRAVE_API_KEY),
+};
+console.log(
+  `[step.mjs] Search provider env: TAVILY_API_KEY=${SEARCH_ENV.TAVILY_API_KEY ? "present" : "missing"}, BRAVE_API_KEY=${SEARCH_ENV.BRAVE_API_KEY ? "present" : "missing"}`
+);
+
 // ─── Concurrency Gate (max 2 in flight) ──────────────────────
 const MAX_CONCURRENT = 2;
 let activeCount = 0;
@@ -56,7 +65,7 @@ function sleep(ms, signal) {
 // ─── Retryable fetch ─────────────────────────────────────────
 const RETRYABLE_STATUSES = new Set([420, 429, 500, 502, 503, 504]);
 
-async function fetchWithRetry(url, options, { agent = "unknown", emit = null, signal = null, maxRetries = 3, baseDelay = 1500 } = {}) {
+async function fetchWithRetry(url, options, { agent = "unknown", emit = null, signal = null, maxRetries = 2 } = {}) {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
@@ -66,8 +75,8 @@ async function fetchWithRetry(url, options, { agent = "unknown", emit = null, si
     } catch (err) {
       if (signal?.aborted || err?.name === "AbortError") throw err;
       if (attempt === maxRetries) throw err;
-      const delay = [1500, 3000, 6000][Math.min(attempt, 2)];
-      const jitter = Math.floor(Math.random() * 500);
+      const delay = [400, 900][Math.min(attempt, 1)];
+      const jitter = Math.floor(Math.random() * 150);
       const wait = delay + jitter;
       if (emit) emit("retry", { agent, attempt: attempt + 1, delayMs: wait, reason: `network error: ${err.message}`, message: `${agent}: network error — retrying in ${Math.round(wait / 1000)}s (attempt ${attempt + 1}/${maxRetries})` });
       await sleep(wait, signal);
@@ -86,8 +95,8 @@ async function fetchWithRetry(url, options, { agent = "unknown", emit = null, si
       const n = Number(retryAfter);
       if (!isNaN(n)) retryMs = n * 1000;
     }
-    const delay = retryMs ?? [1500, 3000, 6000][Math.min(attempt, 2)];
-    const jitter = retryMs ? 0 : Math.floor(Math.random() * 500);
+    const delay = retryMs ?? [400, 900][Math.min(attempt, 1)];
+    const jitter = retryMs ? 0 : Math.floor(Math.random() * 150);
     const wait = delay + jitter;
 
     const isRateLimit = res.status === 420 || res.status === 429;
@@ -112,6 +121,7 @@ async function callQwen(messages, { stream = false, thinking = false, deepThinki
         messages,
         max_tokens,
         stream,
+        ...(stream ? { stream_options: { include_usage: true } } : {}),
         temperature,
         top_p: 1,
         chat_template_kwargs: { enable_thinking: useThinking },
@@ -155,134 +165,319 @@ function stripHtml(s) {
   return String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
-async function duckDuckGoSearch(query, count = 4, signal = null) {
+const SEARCH_TIMEOUT_MS = 8000;
+const DDG_TIMEOUT_MS = 4000;
+
+function emitSearchTrace(emit, agent, provider, status, error, resultsCount = 0, imagesCount = 0) {
+  if (!emit) return;
+  const parts = [`provider=${provider}`, `status=${status ?? "none"}`];
+  if (error) parts.push(`error="${String(error).replace(/\s+/g, " ").slice(0, 200)}"`);
+  parts.push(`results=${resultsCount}`, `images=${imagesCount}`);
+  emit("trace", { agent, text: `Search ${parts.join(" ")}` });
+}
+
+async function runSearchProvider(provider, timeoutMs, parentSignal, emit, agent, requestFn) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(
+    () => ctrl.abort(new DOMException(`timeout after ${timeoutMs}ms`, "AbortError")),
+    timeoutMs
+  );
+  const onParentAbort = () => ctrl.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      clearTimeout(timer);
+      throw new DOMException("Aborted", "AbortError");
+    }
+    parentSignal.addEventListener("abort", onParentAbort, { once: true });
+  }
+
+  let status = "none";
+  let error = null;
+  let results = [];
+  let images = [];
   try {
-    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      },
-      signal,
-    });
-    if (!res.ok) return [];
-    const html = await res.text();
-    const links = [...html.matchAll(/<a[^>]*class="result__a"[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi)];
-    const snippets = [...html.matchAll(/<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)];
-    const results = [];
-    const seen = new Set();
-    for (let i = 0; i < links.length && results.length < count; i++) {
-      let href = links[i][1];
-      if (href.includes("uddg=")) {
-        const uM = href.match(/uddg=([^&]+)/);
-        if (uM) {
-          try { href = decodeURIComponent(uM[1]); } catch {}
-        }
-      }
-      const title = stripHtml(links[i][2]);
-      const snippet = snippets[i] ? stripHtml(snippets[i][1]) : "";
+    const out = await requestFn(ctrl.signal);
+    status = out?.status ?? "none";
+    error = out?.error || null;
+    results = Array.isArray(out?.results) ? out.results : [];
+    images = Array.isArray(out?.images) ? out.images : [];
+  } catch (err) {
+    if (parentSignal?.aborted) throw err;
+    error = err?.name === "AbortError" ? `timeout after ${timeoutMs}ms` : (err?.message || String(err));
+    status = "ERR";
+  } finally {
+    clearTimeout(timer);
+    if (parentSignal) parentSignal.removeEventListener("abort", onParentAbort);
+  }
+
+  emitSearchTrace(emit, agent, provider, status, error, results.length, images.length);
+  return { results, images, status, error };
+}
+
+async function tavilyRequest(query, count, signal) {
+  const apiKey = process.env.TAVILY_API_KEY;
+  const res = await fetch("https://api.tavily.com/search", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      api_key: apiKey,
+      query,
+      search_depth: "basic",
+      max_results: 4,
+      include_images: true,
+    }),
+    signal,
+  });
+  const status = res.status;
+  if (!res.ok) {
+    let text = "";
+    try { text = (await res.text()).slice(0, 180); } catch {}
+    return { status, results: [], images: [], error: `HTTP ${status}: ${text}` };
+  }
+  const data = await res.json();
+  const results = (Array.isArray(data.results) ? data.results : [])
+    .slice(0, count)
+    .map((r) => {
       let domain = "";
-      try { domain = new URL(href).hostname.replace(/^www\./, ""); } catch {}
-      if (title && href.startsWith("http") && domain && !seen.has(href)) {
-        seen.add(href);
-        results.push({ title, url: href, snippet, domain });
-      }
+      try { domain = new URL(r.url).hostname.replace(/^www\./, ""); } catch {}
+      return { title: r.title || "", url: r.url || "", snippet: r.content || r.snippet || "", domain };
+    })
+    .filter((r) => r.title && r.url);
+  const rawImages = Array.isArray(data.images) ? data.images : [];
+  const images = rawImages
+    .slice(0, 2)
+    .map((img) => {
+      if (typeof img === "string") return { url: img, description: query, source: img };
+      return {
+        url: img?.url || img?.thumbnail || "",
+        description: img?.description || query,
+        source: img?.source || img?.url || "",
+      };
+    })
+    .filter((i) => i.url);
+  return { status, results, images, error: null };
+}
+
+async function braveRequest(query, count, signal) {
+  const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=4`;
+  const res = await fetch(url, {
+    headers: {
+      Accept: "application/json",
+      "X-Subscription-Token": process.env.BRAVE_API_KEY,
+    },
+    signal,
+  });
+  const status = res.status;
+  if (!res.ok) {
+    let text = "";
+    try { text = (await res.text()).slice(0, 180); } catch {}
+    return { status, results: [], images: [], error: `HTTP ${status}: ${text}` };
+  }
+  const data = await res.json();
+  const webResults = (data.web?.results || []).slice(0, count);
+  const results = webResults
+    .map((r) => {
+      let domain = "";
+      try { domain = new URL(r.url).hostname.replace(/^www\./, ""); } catch {}
+      return {
+        title: stripHtml(r.title || ""),
+        url: r.url || "",
+        snippet: stripHtml(r.description || ""),
+        domain,
+      };
+    })
+    .filter((r) => r.title && r.url);
+  const images = [];
+  for (const r of webResults) {
+    const thumb = r.thumbnail?.src;
+    if (thumb && images.length < 2) {
+      images.push({ url: thumb, description: stripHtml(r.title || ""), source: r.url || thumb });
     }
-    return results;
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    return [];
   }
+  return { status, results, images, error: null };
 }
 
-async function wikipediaSearch(query, count = 4, signal = null) {
-  try {
-    const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=${count}&format=json&origin=*`;
-    const res = await fetch(wikiUrl, { signal });
-    if (!res.ok) throw new Error(`Wiki ${res.status}`);
-    const data = await res.json();
-    const items = data.query?.search || [];
-    const results = [];
-    for (const item of items.slice(0, count)) {
-      const title = item.title;
-      const snippet = (item.snippet || "").replace(/<[^>]+>/g, "").trim();
-      const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
-      results.push({ title, url, snippet, domain: "wikipedia.org" });
-    }
-    return results;
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    return [];
+async function wikipediaRequest(query, count, signal) {
+  const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=${count}&format=json&origin=*`;
+  const res = await fetch(wikiUrl, { signal });
+  const status = res.status;
+  if (!res.ok) {
+    let text = "";
+    try { text = (await res.text()).slice(0, 180); } catch {}
+    return { status, results: [], images: [], error: `HTTP ${status}: ${text}` };
   }
+  const data = await res.json();
+  const items = data.query?.search || [];
+  const results = items.slice(0, count).map((item) => ({
+    title: item.title,
+    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, "_"))}`,
+    snippet: (item.snippet || "").replace(/<[^>]+>/g, "").trim(),
+    domain: "wikipedia.org",
+  }));
+  return { status, results, images: [], error: null };
 }
 
-async function fetchSources(query, signal = null) {
-  const [ddg, wiki] = await Promise.allSettled([
-    duckDuckGoSearch(String(query).slice(0, 120), 4, signal),
-    wikipediaSearch(String(query).slice(0, 120), 4, signal),
-  ]);
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  const results = [];
-  const seen = new Set();
-  for (const r of [...(ddg.value || []), ...(wiki.value || [])]) {
-    if (!seen.has(r.url)) { seen.add(r.url); results.push(r); }
+async function wikipediaImageRequest(query, count, signal) {
+  const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=${Math.max(count, 2)}&format=json&origin=*`;
+  const searchRes = await fetch(searchUrl, { signal });
+  const status = searchRes.status;
+  if (!searchRes.ok) {
+    let text = "";
+    try { text = (await searchRes.text()).slice(0, 180); } catch {}
+    return { status, results: [], images: [], error: `HTTP ${status}: ${text}` };
   }
-  return results.slice(0, 4);
-}
-
-async function wikipediaImages(query, count = 3, signal = null) {
-  try {
-    const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=3&format=json&origin=*`;
-    const searchRes = await fetch(searchUrl, { signal });
-    if (!searchRes.ok) throw new Error(`Wiki search ${searchRes.status}`);
-    const searchData = await searchRes.json();
-    const titles = (searchData.query?.search || []).map((s) => s.title);
-    const images = [];
-    for (const title of titles) {
-      if (images.length >= count) break;
+  const searchData = await searchRes.json();
+  const titles = (searchData.query?.search || []).slice(0, Math.max(count, 2)).map((s) => s.title);
+  const pages = await Promise.all(
+    titles.map(async (title) => {
       const imgUrl = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(title)}&prop=pageimages&format=json&pithumbsize=300&origin=*`;
       const imgRes = await fetch(imgUrl, { signal });
-      if (!imgRes.ok) continue;
+      if (!imgRes.ok) return null;
       const imgData = await imgRes.json();
-      const pages = imgData.query?.pages || {};
-      for (const page of Object.values(pages)) {
-        if (page.thumbnail?.source && images.length < count) {
-          images.push({ url: page.thumbnail.source, description: page.title || title, source: `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}` });
-        }
+      const page = Object.values(imgData.query?.pages || {})[0];
+      if (page?.thumbnail?.source) {
+        return {
+          url: page.thumbnail.source,
+          description: page.title || title,
+          source: `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`,
+        };
       }
-    }
-    return images;
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    return [];
-  }
+      return null;
+    })
+  );
+  return { status, results: [], images: pages.filter(Boolean).slice(0, count), error: null };
 }
 
-async function openverseImages(query, count = 3, signal = null) {
-  try {
-    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${count}`;
-    const res = await fetch(url, { headers: { Accept: "application/json" }, signal });
-    if (!res.ok) throw new Error(`Openverse ${res.status}`);
-    const data = await res.json();
-    const images = (data.results || []).slice(0, count).map((img) => ({
-      url: img.url || img.thumbnail || "",
+async function openverseRequest(query, count, signal) {
+  const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${count}`;
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal });
+  const status = res.status;
+  if (!res.ok) {
+    let text = "";
+    try { text = (await res.text()).slice(0, 180); } catch {}
+    return { status, results: [], images: [], error: `HTTP ${status}: ${text}` };
+  }
+  const data = await res.json();
+  const images = (data.results || [])
+    .slice(0, count)
+    .map((img) => ({
+      url: img.thumbnail || img.url || "",
       description: img.title || img.alt_text || "",
       source: img.foreign_landing_url || img.url || "",
-    }));
-    return images.filter((img) => img.url);
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    return [];
-  }
+    }))
+    .filter((i) => i.url);
+  return { status, results: [], images, error: null };
 }
 
-async function fetchImages(query, signal = null) {
-  const [wikiImgs, openverseImgs] = await Promise.allSettled([
-    wikipediaImages(String(query).slice(0, 80), 3, signal),
-    openverseImages(String(query).slice(0, 80), 3, signal),
-  ]);
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  return [...(wikiImgs.value || []), ...(openverseImgs.value || [])].slice(0, 4);
+async function duckDuckGoRequest(query, count, signal) {
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    },
+    signal,
+  });
+  const status = res.status;
+  if (!res.ok) {
+    let text = "";
+    try { text = (await res.text()).slice(0, 180); } catch {}
+    return { status, results: [], images: [], error: `HTTP ${status}: ${text}` };
+  }
+  const html = await res.text();
+  const links = [...html.matchAll(/<a[^>]*class="result__a"[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi)];
+  const snippets = [...html.matchAll(/<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)];
+  const results = [];
+  const seen = new Set();
+  for (let i = 0; i < links.length && results.length < count; i++) {
+    let href = links[i][1];
+    if (href.includes("uddg=")) {
+      const uM = href.match(/uddg=([^&]+)/);
+      if (uM) {
+        try { href = decodeURIComponent(uM[1]); } catch {}
+      }
+    }
+    const title = stripHtml(links[i][2]);
+    const snippet = snippets[i] ? stripHtml(snippets[i][1]) : "";
+    let domain = "";
+    try { domain = new URL(href).hostname.replace(/^www\./, ""); } catch {}
+    if (title && href.startsWith("http") && domain && !seen.has(href)) {
+      seen.add(href);
+      results.push({ title, url: href, snippet, domain });
+    }
+  }
+  const blocked = results.length === 0 && /captcha|anomaly|unusual traffic/i.test(html);
+  return {
+    status,
+    results,
+    images: [],
+    error: blocked ? "blocked: captcha/anomaly page" : null,
+  };
+}
+
+async function searchWeb(query, { signal = null, emit = null, agent = "unknown", maxLinks = 3, maxImages = 2 } = {}) {
+  const q = String(query || "").slice(0, 120);
+  const sources = [];
+  const images = [];
+  const seenUrls = new Set();
+  const seenImgs = new Set();
+
+  const addSources = (list) => {
+    for (const r of list || []) {
+      if (!r || !r.url || seenUrls.has(r.url)) continue;
+      if (sources.length >= maxLinks) break;
+      seenUrls.add(r.url);
+      sources.push(r);
+    }
+  };
+  const addImages = (list) => {
+    for (const img of list || []) {
+      if (!img || !img.url || seenImgs.has(img.url)) continue;
+      if (images.length >= maxImages) break;
+      seenImgs.add(img.url);
+      images.push(img);
+    }
+  };
+
+  // 1. Primary keyed provider: Tavily, else Brave.
+  if (process.env.TAVILY_API_KEY) {
+    const out = await runSearchProvider("tavily", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => tavilyRequest(q, 4, sig));
+    addSources(out.results);
+    addImages(out.images);
+  } else if (process.env.BRAVE_API_KEY) {
+    const out = await runSearchProvider("brave", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => braveRequest(q, 4, sig));
+    addSources(out.results);
+    addImages(out.images);
+  }
+
+  // 2. Keyless fallbacks: Wikipedia (sources + pageimages) and Openverse.
+  if (sources.length < maxLinks) {
+    const out = await runSearchProvider("wikipedia", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => wikipediaRequest(q, 4, sig));
+    addSources(out.results);
+  }
+  if (images.length < maxImages) {
+    const out = await runSearchProvider("wikipedia-images", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => wikipediaImageRequest(q, maxImages, sig));
+    addImages(out.images);
+  }
+  if (images.length < maxImages) {
+    const out = await runSearchProvider("openverse", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => openverseRequest(q, maxImages, sig));
+    addImages(out.images);
+  }
+
+  // 3. DuckDuckGo HTML as last resort (short timeout).
+  if (sources.length === 0) {
+    const out = await runSearchProvider("duckduckgo", DDG_TIMEOUT_MS, signal, emit, agent, (sig) => duckDuckGoRequest(q, 4, sig));
+    addSources(out.results);
+  }
+
+  if (sources.length === 0 && images.length === 0) {
+    if (emit) emit("trace", { agent, text: "Search blocked/unconfigured: all providers empty" });
+  }
+
+  return { sources: sources.slice(0, maxLinks), images: images.slice(0, maxImages) };
 }
 
 function domainReputation(domain) {
@@ -324,6 +519,169 @@ function computeVerification(allSources, partial = false) {
   return { score, diversity: Math.round(diversity * 100), echoChamber, domains: uniqueDomains, badges, sourceDiversityScore: Math.round(diversity * 100) };
 }
 
+// ─── Claim-level verification ────────────────────────────────
+const STOPWORDS = new Set(["the", "and", "for", "are", "but", "not", "you", "all", "can", "has", "had", "was", "were", "with", "this", "that", "from", "they", "have", "will", "would", "there", "their", "been", "more", "when", "which", "what", "also", "than", "then", "into", "over", "such", "some", "only", "very", "just", "about", "after", "before", "between", "because", "these", "those", "using", "used", "use", "based", "claim", "claims", "source", "sources", "according", "however", "shows", "show", "according"]);
+const SUPPORT_THRESHOLD = 0.25;
+
+function keywords(text) {
+  return [...new Set(
+    String(text || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !STOPWORDS.has(w))
+  )];
+}
+
+function splitClaims(content) {
+  return String(content || "")
+    .split(/\n+/)
+    .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").replace(/\*\*|__|`/g, "").trim())
+    .filter((l) => l.length >= 20);
+}
+
+function claimSupportScore(claim, source) {
+  const words = keywords(claim);
+  if (words.length === 0) return 0;
+  const hay = `${source?.title || ""} ${source?.snippet || ""}`.toLowerCase();
+  const hits = words.filter((w) => hay.includes(w)).length;
+  return hits / words.length;
+}
+
+function citedSources(claim, sources) {
+  const text = String(claim || "").toLowerCase();
+  const cited = [];
+  for (const s of sources || []) {
+    const domain = String(s.domain || "").toLowerCase().replace(/^www\./, "");
+    if (!domain) continue;
+    if (text.includes(domain) || (s.url && text.includes(String(s.url).toLowerCase()))) {
+      cited.push(s);
+    }
+  }
+  return cited;
+}
+
+function verifyClaims(researchResults) {
+  const claims = [];
+  const byResult = [];
+  for (const r of researchResults || []) {
+    const sources = r.sources || [];
+    const lines = splitClaims(r.content);
+    let verified = 0;
+    let partial = 0;
+    for (const line of lines) {
+      const cited = citedSources(line, sources);
+      let status;
+      let detail;
+      let supporting = [];
+      if (cited.length === 0) {
+        status = "UNVERIFIED";
+        detail = "No cited source in this claim";
+      } else {
+        supporting = cited
+          .map((s) => ({ domain: s.domain, url: s.url, score: claimSupportScore(line, s) }))
+          .filter((s) => s.score >= SUPPORT_THRESHOLD);
+        const domains = [...new Set(supporting.map((s) => s.domain))];
+        if (domains.length >= 2) {
+          status = "VERIFIED";
+          detail = `Supported by ${domains.length} cited domains`;
+        } else if (domains.length === 1) {
+          status = "PARTIAL";
+          detail = `Supported by ${domains[0]} only`;
+        } else {
+          status = "UNVERIFIED";
+          detail = `Cited source (${cited.map((s) => s.domain).join(", ")}) does not support this claim`;
+        }
+      }
+      if (status === "VERIFIED") verified++;
+      if (status === "PARTIAL") partial++;
+      claims.push({ claim: line.slice(0, 160), status, detail, supporting, resultIndex: r.index });
+    }
+    let resultStatus = "UNVERIFIED";
+    if (claims.filter((c) => c.resultIndex === r.index).length > 0) {
+      if (verified > 0 && partial === 0 && verified === lines.length) resultStatus = "VERIFIED";
+      else if (verified > 0 || partial > 0) resultStatus = "PARTIAL";
+    }
+    byResult.push({ index: r.index, status: resultStatus });
+  }
+  return { claims, byResult };
+}
+
+function sourceVerifications(claims, allSources) {
+  const statusByUrl = new Map();
+  for (const c of claims || []) {
+    for (const s of c.supporting || []) {
+      const prev = statusByUrl.get(s.url) || "UNVERIFIED";
+      if (c.status === "VERIFIED") statusByUrl.set(s.url, "VERIFIED");
+      else if (prev !== "VERIFIED") statusByUrl.set(s.url, "PARTIAL");
+    }
+  }
+  return (allSources || []).map((s) => ({
+    title: s.title,
+    url: s.url,
+    domain: s.domain,
+    snippet: s.snippet,
+    verification: statusByUrl.get(s.url) || "UNVERIFIED",
+  }));
+}
+
+// ─── Recommendations ─────────────────────────────────────────
+function buildRecommendations({ question, researchResults, verificationData, claimVerification, isPartial }) {
+  const recs = [];
+  const claims = claimVerification?.claims || [];
+  const unverified = claims.filter((c) => c.status === "UNVERIFIED");
+  const partial = claims.filter((c) => c.status === "PARTIAL");
+
+  if (isPartial) {
+    recs.push({
+      title: "Re-run the missing research angles",
+      priority: "HIGH",
+      rationale: "Some researchers did not return results, so the report is partial.",
+      nextSteps: [
+        "Run the question again to fill the missing sub-tasks.",
+        "Check the Agent Trace for provider errors before retrying.",
+      ],
+    });
+  }
+  if (unverified.length > 0) {
+    recs.push({
+      title: `Verify ${unverified.length} unsupported claim(s)`,
+      priority: "HIGH",
+      rationale: "These claims had no cited source, or the cited source does not support them.",
+      nextSteps: unverified.slice(0, 3).map((c) => `Find a primary source for: ${c.claim.slice(0, 90)}`),
+    });
+  }
+  if (verificationData.echoChamber || verificationData.diversity < 50) {
+    recs.push({
+      title: "Increase source diversity",
+      priority: "MEDIUM",
+      rationale: `Source diversity is ${verificationData.diversity}% across ${verificationData.domains.length} domain(s)${verificationData.echoChamber ? ", and sources repeat the same few domains" : ""}.`,
+      nextSteps: [
+        "Add TAVILY_API_KEY or BRAVE_API_KEY so search returns more domains.",
+        "Look for primary sources such as .gov, .edu or peer-reviewed papers.",
+      ],
+    });
+  }
+  if (partial.length > 0) {
+    recs.push({
+      title: "Cross-check partially supported claims",
+      priority: "MEDIUM",
+      rationale: `${partial.length} claim(s) rest on only one cited domain.`,
+      nextSteps: partial.slice(0, 3).map((c) => `Find a second source for: ${c.claim.slice(0, 90)}`),
+    });
+  }
+  recs.push({
+    title: "Run a focused follow-up",
+    priority: "LOW",
+    rationale: "A narrower question gives each researcher more specific search results.",
+    nextSteps: [
+      "Ask about one specific part of the original question.",
+      `Follow up on: ${String(question || "").slice(0, 120)}`,
+    ],
+  });
+  return recs.slice(0, 5);
+}
+
 function sseHeaders() {
   return {
     "Content-Type": "text/event-stream",
@@ -362,6 +720,7 @@ async function streamQwen(messages, opts, emit, signal = null) {
   const decoder = new TextDecoder();
   let buffer = "";
   let text = "";
+  let usage = null;
   while (true) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const { value, done } = await reader.read();
@@ -376,6 +735,8 @@ async function streamQwen(messages, opts, emit, signal = null) {
       if (dataStr === "[DONE]") continue;
       try {
         const chunk = JSON.parse(dataStr);
+        if (chunk.usage)
+ usage = chunk.usage;
         const delta = chunk.choices?.[0]?.delta || {};
         const token = delta.content || "";
         if (token) {
@@ -385,7 +746,7 @@ async function streamQwen(messages, opts, emit, signal = null) {
       } catch {}
     }
   }
-  return text;
+  return { text, usage: usage || {} };
 }
 
 // ─── Action handlers ─────────────────────────────────────────
@@ -393,6 +754,7 @@ async function streamQwen(messages, opts, emit, signal = null) {
 async function handlePlan(payload, emit, signal) {
   const question = String(payload?.question || "").trim();
   const deepThinking = !!payload?.deepThinking;
+  const pStart = Date.now();
   emit("agent_status", { agent: "planner", status: "running" });
 
   const messages = [
@@ -403,7 +765,8 @@ async function handlePlan(payload, emit, signal) {
     { role: "user", content: question },
   ];
 
-  const text = await streamQwen(messages, { thinking: false, deepThinking, max_tokens: 300, temperature: 0.4, agent: "planner", emit, signal }, emit, signal);
+  const { text, usage } = await streamQwen(messages, { thinking: false, deepThinking, max_tokens: 300, temperature: 0.4, agent: "planner", emit, signal }, emit, signal);
+  const plannerLatencyMs = Date.now() - pStart;
 
   const parsed = parseJSON(text) || {};
   let angles = Array.isArray(parsed.angles) ? parsed.angles : [];
@@ -442,9 +805,9 @@ async function handlePlan(payload, emit, signal) {
 
   emit("angles", { chunk: "combined", angles: normalizedAngles });
   emit("trace", { agent: "planner", text: `Angles: ${assignments.map((s) => s.angles.map((a) => `[${a.type}] ${a.query}`).join(" + ")).join(" || ")}` });
-  emit("agent_status", { agent: "planner", status: "done", subtasks: assignments });
-  emit("planner_subtasks", { subtasks: assignments });
-  emit("done", {});
+  emit("agent_status", { agent: "planner", status: "done", subtasks: assignments, usage, latencyMs: plannerLatencyMs });
+  emit("planner_subtasks", { subtasks: assignments, usage, latencyMs: plannerLatencyMs });
+  emit("done", { final: false });
 }
 
 async function handleResearch(payload, emit, signal) {
@@ -461,20 +824,27 @@ async function handleResearch(payload, emit, signal) {
   emit("agent_status", { agent: agentName, status: "running" });
   emit("search_start", { agent: agentName, query: sub.query || `${a0.query} | ${a1.query}` });
 
-  // Web fetches first, no LLM.
-  const [src0, src1, images] = await Promise.all([
-    fetchSources(a0.query, signal),
-    fetchSources(a1.query, signal),
-    fetchImages(a0.query, signal),
+  // Web fetches first, no LLM. Run both angle searches in parallel.
+  const [res0, res1] = await Promise.all([
+    searchWeb(a0.query, { signal, emit, agent: agentName, maxLinks: 3, maxImages: 2 }),
+    searchWeb(a1.query, { signal, emit, agent: agentName, maxLinks: 3, maxImages: 2 }),
   ]);
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
   const seenUrls = new Set();
   const searchResults = [];
-  for (const r of [...src0, ...src1]) {
+  for (const r of [...res0.sources, ...res1.sources]) {
     if (!seenUrls.has(r.url)) { seenUrls.add(r.url); searchResults.push(r); }
     if (searchResults.length >= 3) break;
   }
-  const compactImages = (images || []).slice(0, 4);
+  const seenImgs = new Set();
+  const compactImages = [];
+  for (const img of [...res0.images, ...res1.images]) {
+    if (!img.url || seenImgs.has(img.url)) continue;
+    seenImgs.add(img.url);
+    compactImages.push(img);
+    if (compactImages.length >= 2) break;
+  }
 
   if (searchResults.length > 0) emit("search_results", { agent: agentName, results: searchResults, angleType: "mixed" });
   if (compactImages.length > 0) emit("image_results", { agent: agentName, images: compactImages, angleType: "mixed" });
@@ -486,17 +856,20 @@ async function handleResearch(payload, emit, signal) {
   emit("trace", { agent: agentName, text: `Found ${searchResults.length} sources, ${compactImages.length} images` });
 
   let res = "";
+  let usage = {};
   let researcherFailed = false;
   try {
-    res = await streamQwen(
+    const out = await streamQwen(
       [
         { role: "system", content: "You are a Researcher agent covering one mainstream and one counter angle. Analyze the compact search results and provide concise structured findings (bullet points, key facts, caveats) for each angle. Cite sources by domain. Note conflicts or low diversity. Do not fabricate URLs. Base findings ONLY on provided results." },
         { role: "user", content: `Main question: ${question}\nAngles:\n1. [MAINSTREAM] ${a0.query}\n2. [COUNTER] ${a1.query}\n\nSearch results (max 3, 400 chars each):\n${searchContext}` },
       ],
-      { thinking: false, deepThinking, max_tokens: 350, temperature: 0.4, agent: agentName, emit, signal },
+      { thinking: false, deepThinking, max_tokens: 300, temperature: 0.4, agent: agentName, emit, signal },
       emit,
       signal
     );
+    res = out.text;
+    usage = out.usage || {};
   } catch (err) {
     if (err?.name === "AbortError") throw err;
     researcherFailed = true;
@@ -511,7 +884,7 @@ async function handleResearch(payload, emit, signal) {
   }
 
   const latencyMs = Date.now() - rStart;
-  emit("trace", { agent: agentName, text: `Completed in ${latencyMs}ms (${searchResults.length} sources)` });
+  emit("trace", { agent: agentName, text: `Completed in ${latencyMs}ms (${searchResults.length} sources, ${usage?.total_tokens || 0} tokens)` });
   emit("agent_status", { agent: agentName, status: researcherFailed ? "error" : "done", latencyMs });
 
   emit("research_result", {
@@ -519,13 +892,13 @@ async function handleResearch(payload, emit, signal) {
     type: "mixed",
     subtask: sub.query || `${a0.query} | ${a1.query}`,
     content: res,
-    usage: {},
+    usage,
     latencyMs,
     sources: searchResults,
     images: compactImages,
     angles: [a0, a1],
   });
-  emit("done", {});
+  emit("done", { final: false });
 }
 
 async function handleSynthesize(payload, emit, signal) {
@@ -537,19 +910,31 @@ async function handleSynthesize(payload, emit, signal) {
   emit("agent_status", { agent: "synthesizer", status: "running" });
   emit("trace", { agent: "synthesizer", text: "Merging findings with verification badges..." });
 
+  const synStart = Date.now();
   const allSources = researchResults.flatMap((r) => r.sources || []);
   const verificationData = computeVerification(allSources, isPartial);
+  const claimVerification = verifyClaims(researchResults);
+  const claimCounts = { VERIFIED: 0, PARTIAL: 0, UNVERIFIED: 0 };
+  for (const c of claimVerification.claims) claimCounts[c.status] = (claimCounts[c.status] || 0) + 1;
+  const claimBadges = claimVerification.claims.slice(0, 12).map((c) => ({
+    claim: c.claim.slice(0, 90),
+    status: c.status,
+    detail: c.detail,
+  }));
+  const allBadges = [...verificationData.badges, ...claimBadges];
 
   emit("verification", {
     score: verificationData.score,
     diversity: verificationData.diversity,
     echoChamber: verificationData.echoChamber,
     domains: verificationData.domains,
-    badges: verificationData.badges,
+    badges: allBadges,
+    claims: claimVerification.claims,
     sourceDiversityScore: verificationData.sourceDiversityScore,
   });
 
   emit("trace", { agent: "system", text: `Trust Score: ${verificationData.score}/100. Diversity: ${verificationData.diversity}%. Echo chamber: ${verificationData.echoChamber}. Domains: ${verificationData.domains.join(", ")}` });
+  emit("trace", { agent: "system", text: `Claim check: ${claimCounts.VERIFIED} verified, ${claimCounts.PARTIAL} partial, ${claimCounts.UNVERIFIED} unverified (of ${claimVerification.claims.length} claims)` });
   emit("agent_status", { agent: "verifier", status: "running" });
   emit("agent_status", { agent: "verifier", status: "done" });
 
@@ -557,24 +942,42 @@ async function handleSynthesize(payload, emit, signal) {
   const synthMessages = [
     {
       role: "system",
-      content: "You are the Synthesizer agent. Merge the research outputs into a well-structured Markdown report. For each key claim, add a verification badge: ✅ VERIFIED (supported by 2+ distinct domains), ⚠️ PARTIAL (1 source or conflicting), or ❌ UNVERIFIED (model-only/no URL). Include a 'Source Diversity' note. Format: Executive Summary, Key Findings by theme (with badges), Tradeoffs/Caveats, Suggested Next Steps." + (isPartial ? " Mark the report as PARTIAL where data is missing." : ""),
+      content: "You are the Synthesizer agent. Merge the research outputs into a well-structured Markdown report. For each key claim, add a verification badge: ✅ VERIFIED (2+ cited domains support the claim), ⚠️ PARTIAL (1 cited source supports it or sources conflict), or ❌ UNVERIFIED (no cited source, or the cited source does not support it). Never mark a claim VERIFIED if the cited source does not support it. Include a 'Source Diversity' note. Format: Executive Summary, Key Findings by theme (with badges), Tradeoffs/Caveats, Suggested Next Steps." + (isPartial ? " Mark the report as PARTIAL where data is missing." : ""),
     },
     {
       role: "user",
-      content: `Question: ${question}${partialNote}\n\nTrust Score: ${verificationData.score}/100\nSource Diversity: ${verificationData.diversity}%\nEcho Chamber: ${verificationData.echoChamber}\nDomains: ${verificationData.domains.join(", ")}\nBadges: ${verificationData.badges.map((b) => `${b.status}: ${b.claim}`).join("; ")}\n\nResearch findings:\n${researchResults.map((r) => `### [${r.type.toUpperCase()}] Sub-task ${r.index}: ${r.subtask}\n${r.content}\nSources: ${(r.sources || []).map((s) => s.domain).join(", ")}`).join("\n\n")}`,
+      content: `Question: ${question}${partialNote}\n\nTrust Score: ${verificationData.score}/100\nSource Diversity: ${verificationData.diversity}%\nEcho Chamber: ${verificationData.echoChamber}\nDomains: ${verificationData.domains.join(", ")}\nBadges: ${allBadges.map((b) => `${b.status}: ${b.claim}`).join("; ")}\nClaim check: ${claimCounts.VERIFIED} verified, ${claimCounts.PARTIAL} partial, ${claimCounts.UNVERIFIED} unverified\n\nResearch findings:\n${researchResults.map((r) => `### [${r.type.toUpperCase()}] Sub-task ${r.index}: ${r.subtask}\n${r.content}\nSources: ${(r.sources || []).map((s) => s.domain).join(", ")}`).join("\n\n")}`,
     },
   ];
 
-  const synthText = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: 1000, temperature: 0.4, agent: "synthesizer", emit, signal }, emit, signal);
+  const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: 700, temperature: 0.4, agent: "synthesizer", emit, signal }, emit, signal);
+  const synthText = synthOut.text;
+  const synthUsage = synthOut.usage || {};
+  const synthLatencyMs = Date.now() - synStart;
 
-  emit("agent_status", { agent: "synthesizer", status: "done" });
+  emit("agent_status", { agent: "synthesizer", status: "done", latencyMs: synthLatencyMs });
   emit("trace", { agent: "system", text: "Generating structured research document..." });
 
+  const verificationByUrl = new Map(sourceVerifications(claimVerification.claims, allSources).map((s) => [s.url, s.verification]));
   const researchSources = allSources.map((s) => ({
     title: s.title, url: s.url, domain: s.domain, snippet: s.snippet,
-    verification: (verificationData.domains || []).length >= 2 ? "VERIFIED" : "PARTIAL",
+    verification: verificationByUrl.get(s.url) || "UNVERIFIED",
     usedBy: researchResults.filter((r) => (r.sources || []).some((rs) => rs.url === s.url)).map((r) => `researcher_${r.index}`),
   }));
+  const statusByResult = new Map(claimVerification.byResult.map((v) => [v.index, v.status]));
+
+  const countTokens = (u) => Number(u?.total_tokens || 0) || (Number(u?.prompt_tokens || 0) + Number(u?.completion_tokens || 0));
+  const plannerUsage = payload?.plannerUsage || {};
+  const researcherTokens = researchResults.reduce((sum, r) => sum + countTokens(r.usage), 0);
+  const totalTokens = countTokens(plannerUsage) + researcherTokens + countTokens(synthUsage);
+  const totalLatencyMs = Date.now() - (Number(payload?.start) || synStart);
+  const plannerLatencyMs = Number(payload?.plannerLatencyMs || 0);
+  const perAgentLatencyMs = {
+    planner: plannerLatencyMs,
+    ...Object.fromEntries(researchResults.map((r) => [`researcher_${r.index}`, r.latencyMs || 0])),
+    synthesizer: synthLatencyMs,
+  };
+  const recommendations = buildRecommendations({ question, researchResults, verificationData, claimVerification, isPartial });
 
   const allImages = researchResults.flatMap((r) => r.images || []);
   const researchImages = allImages.map((img) => {
@@ -592,37 +995,113 @@ async function handleSynthesize(payload, emit, signal) {
     findings: researchResults.map((r, i) => ({
       heading: `Research ${i + 1}: ${r.subtask}`,
       body: r.content,
-      verification: verificationData.badges.some((b) => b.status === "VERIFIED") ? "VERIFIED" : "PARTIAL",
+      verification: statusByResult.get(r.index) || "UNVERIFIED",
       sourceUrls: (r.sources || []).map((s) => s.url),
     })),
     images: researchImages,
     sources: researchSources,
-    recommendations: [],
-    metrics: { totalLatencyMs: 0, totalTokens: 0, sourceDiversityScore: verificationData.sourceDiversityScore, partial: isPartial },
+    recommendations,
+    metrics: { totalLatencyMs, totalTokens, sourceDiversityScore: verificationData.sourceDiversityScore, partial: isPartial },
   };
 
   emit("document", researchDocument);
   emit("metrics", {
-    totalLatencyMs: Date.now() - (payload?.start || Date.now()),
-    totalTokens: 0,
+    totalLatencyMs,
+    totalTokens,
+    tokensByAgent: {
+      planner: countTokens(plannerUsage),
+      researchers: researcherTokens,
+      synthesizer: countTokens(synthUsage),
+    },
     estimatedCostUsd: 0,
-    perAgentLatencyMs: Object.fromEntries(researchResults.map((r) => [`researcher_${r.index}`, r.latencyMs])),
+    perAgentLatencyMs,
     trustScore: verificationData.score,
     sourceDiversity: verificationData.diversity,
     echoChamber: verificationData.echoChamber,
     partial: isPartial,
   });
 
-  emit("done", { report: synthText, trustScore: verificationData.score, partial: isPartial });
+  emit("done", { final: true, report: synthText, trustScore: verificationData.score, partial: isPartial });
+}
+
+// ─── Request protection ──────────────────────────────────────
+const MAX_BODY_BYTES = 16 * 1024;
+const RATE_LIMIT_MAX = 20;
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const rateBuckets = new Map();
+
+function jsonResponse(data, status, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", ...extraHeaders },
+  });
+}
+
+function getClientIp(req) {
+  const h = req.headers;
+  const direct = h.get("x-nf-client-connection-ip");
+  if (direct) return direct;
+  const forwarded = (h.get("x-forwarded-for") || "").split(",")[0].trim();
+  return forwarded || "unknown";
+}
+
+function checkRateLimit(key) {
+  const now = Date.now();
+  const stamps = (rateBuckets.get(key) || []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  if (stamps.length >= RATE_LIMIT_MAX) {
+    rateBuckets.set(key, stamps);
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_LIMIT_WINDOW_MS - (now - stamps[0])) / 1000));
+    return { ok: false, retryAfterSec };
+  }
+  stamps.push(now);
+  rateBuckets.set(key, stamps);
+  if (rateBuckets.size > 1000) {
+    for (const [k, v] of rateBuckets) {
+      if (v.every((t) => now - t > RATE_LIMIT_WINDOW_MS)) rateBuckets.delete(k);
+    }
+  }
+  return { ok: true };
+}
+
+function checkOrigin(req) {
+  const allowed = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  const origin = req.headers.get("origin");
+  if (!origin) return true; // non-browser callers must use ACCESS_TOKEN if it is set
+  return allowed.includes(origin);
+}
+
+function checkAccessToken(req) {
+  const expected = process.env.ACCESS_TOKEN;
+  if (!expected) return true;
+  return (req.headers.get("x-access-token") || "") === expected;
 }
 
 export default async (req) => {
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
+  const limit = checkRateLimit(getClientIp(req));
+  if (!limit.ok) {
+    return jsonResponse(
+      { error: `Rate limit exceeded (${RATE_LIMIT_MAX} requests per minute). Try again in ${limit.retryAfterSec}s.`, retryAfterSec: limit.retryAfterSec },
+      429,
+      { "Retry-After": String(limit.retryAfterSec) }
+    );
+  }
+  if (!checkOrigin(req)) return jsonResponse({ error: "Origin not allowed" }, 403);
+  if (!checkAccessToken(req)) return jsonResponse({ error: "Unauthorized: missing or wrong x-access-token" }, 401);
+
+  const raw = await req.text();
+  if (raw.length > MAX_BODY_BYTES) {
+    return jsonResponse({ error: `Request body too large (max ${MAX_BODY_BYTES} bytes)` }, 413);
+  }
   let body;
-  try { body = await req.json(); } catch { body = {}; }
+  try { body = JSON.parse(raw || "{}"); } catch { body = {}; }
   const { action, payload } = body || {};
-  if (!action) return new Response(JSON.stringify({ error: "Missing action" }), { status: 400 });
+  if (!action) return jsonResponse({ error: "Missing action" }, 400);
 
   const signal = req.signal || null;
   const p = payload && typeof payload === "object" ? payload : {};
@@ -637,5 +1116,18 @@ export default async (req) => {
   if (action === "synthesize") {
     return makeStream((emit, sig) => handleSynthesize(p, emit, sig), signal);
   }
-  return new Response(JSON.stringify({ error: "Unknown action" }), { status: 400 });
+  return jsonResponse({ error: "Unknown action" }, 400);
+};
+
+export {
+  searchWeb,
+  computeVerification,
+  verifyClaims,
+  buildRecommendations,
+  claimSupportScore,
+  splitClaims,
+  keywords,
+  domainReputation,
+  MAX_BODY_BYTES,
+  RATE_LIMIT_MAX,
 };
