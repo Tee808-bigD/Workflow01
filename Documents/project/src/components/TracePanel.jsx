@@ -20,7 +20,7 @@ function preview(text) {
   return clean.length > 36 ? clean.slice(0, 36) + '…' : clean;
 }
 
-export default function TracePanel({ events }) {
+export default function TracePanel({ events, fullWidth = false }) {
   const [panelOpen, setPanelOpen] = useState(true);
   const [expandedGroups, setExpandedGroups] = useState({});
   const [thinkingOpen, setThinkingOpen] = useState(false);
@@ -105,7 +105,7 @@ export default function TracePanel({ events }) {
       className="trace-card"
       style={{
         width: '100%',
-        maxWidth: 360,
+        maxWidth: fullWidth ? '100%' : 360,
         minHeight: 240,
         background: '#0a0a15',
         border: '1px solid #1e1e30',

@@ -118,6 +118,7 @@ export function useSwarmOrchestrator() {
   const [brainstormAngles, setBrainstormAngles] = useState<any[]>([]);
   const [reasoningCollapsed, setReasoningCollapsed] = useState(true);
   const [verificationBadges, setVerificationBadges] = useState<any[]>([]);
+  const [verificationClaims, setVerificationClaims] = useState<any[]>([]);
   const [sourceDiversityScore, setSourceDiversityScore] = useState<number | null>(null);
   const [researchDocument, setResearchDocument] = useState<any>(null);
   const [activeTab, setActiveTab] = useState("trace");
@@ -148,6 +149,7 @@ export function useSwarmOrchestrator() {
     setBrainstormAngles([]);
     setReasoningCollapsed(true);
     setVerificationBadges([]);
+    setVerificationClaims([]);
     setSourceDiversityScore(null);
     setResearchDocument(null);
     setActiveTab("trace");
@@ -181,10 +183,12 @@ export function useSwarmOrchestrator() {
     }
     if (event === "verification") {
       setVerificationBadges(payload.badges || []);
+      setVerificationClaims(payload.claims || []);
       setSourceDiversityScore(payload.sourceDiversityScore);
       setEchoChamber(payload.echoChamber);
       setTrustDomains(payload.domains || []);
       setTrustDiversity(payload.diversity);
+      if (payload.score != null) setTrustScore(payload.score);
     }
     if (event === "document") setResearchDocument(payload);
     if (event === "agent_status") {
@@ -354,6 +358,7 @@ export function useSwarmOrchestrator() {
     brainstormAngles, setBrainstormAngles,
     reasoningCollapsed, setReasoningCollapsed,
     verificationBadges, setVerificationBadges,
+    verificationClaims, setVerificationClaims,
     sourceDiversityScore, setSourceDiversityScore,
     researchDocument, setResearchDocument,
     activeTab, setActiveTab,
