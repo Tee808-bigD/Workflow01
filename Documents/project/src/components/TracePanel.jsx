@@ -102,6 +102,7 @@ export default function TracePanel({ events }) {
 
   return (
     <div
+      className="trace-card"
       style={{
         width: '100%',
         maxWidth: 360,

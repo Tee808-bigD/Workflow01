@@ -3,6 +3,7 @@ import { useSwarmOrchestrator } from "./src/hooks/useSwarmOrchestrator";
 import AgentDAGView from "./src/components/AgentDAGView.jsx";
 import TracePanel from "./src/components/TracePanel.jsx";
 import MetricsPanel from "./src/components/MetricsPanel.jsx";
+import { SnowyMountainBackground } from "./src/components/SnowyMountainBackground.tsx";
 
 const AGENTS = [
   {
@@ -76,6 +77,7 @@ function FindingsPanel({ events }) {
     <div style={{ marginTop: 40, display: "flex", flexDirection: "column", gap: 16 }}>
       {planEvent?.data?.subtasks && (
         <div
+          className="panel"
           style={{
             background: "#0d0d18",
             border: "1px solid #1a1a2e",
@@ -133,6 +135,7 @@ function FindingsPanel({ events }) {
       {researchEvents.map((e, i) => (
         <div
           key={i}
+          className="panel"
           style={{
             background: "#0d0d18",
             border: "1px solid #1a1a2e",
@@ -175,7 +178,7 @@ function FindingsPanel({ events }) {
             padding: "20px 24px",
             animation: "fade-up 0.5s ease",
           }}
-          className="final-answer-panel"
+          className="panel final-answer-panel"
         >
           <div
             style={{
@@ -314,10 +317,24 @@ export default function App() {
         }
 
         body {
-          background: #05050d;
-          color: #ccc;
+          background: #040810;
+          color: #e2e8f0;
           min-height: 100vh;
           font-family: "Space Mono", monospace;
+        }
+
+        /* Dark translucent glass cards over the arctic background */
+        .panel,
+        .input-card,
+        .dag-card,
+        .trace-card,
+        .evidence-panel,
+        .evidence-card {
+          background: rgba(8, 13, 23, 0.78) !important;
+          backdrop-filter: blur(10px);
+          -webkit-backdrop-filter: blur(10px);
+          border: 1px solid rgba(56, 189, 248, 0.16) !important;
+          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
         }
 
         @keyframes pulse-ring {
@@ -354,10 +371,12 @@ export default function App() {
         }
       `}</style>
 
+      <SnowyMountainBackground />
       <div
         style={{
+          position: "relative",
+          zIndex: 1,
           minHeight: "100vh",
-          background: "radial-gradient(ellipse at 20% 20%, #0a0a1f 0%, #05050d 60%)",
           padding: "40px 24px 80px",
           maxWidth: 920,
           margin: "0 auto",
@@ -402,6 +421,7 @@ export default function App() {
 
         {/* Input */}
         <div
+          className="input-card"
           style={{
             background: "#0a0a15",
             border: "1px solid #1e1e30",
@@ -547,6 +567,7 @@ export default function App() {
         {/* Research Angles panel */}
         {brainstormAngles.length > 0 && (
           <div
+            className="panel"
             style={{
               marginTop: 24,
               background: "#0d0d18",
@@ -603,6 +624,7 @@ export default function App() {
         {/* Thinking block (collapsible) */}
         {thinkingText && (
           <div
+            className="panel"
             style={{
               marginTop: 24,
               background: "#0d0d18",
@@ -646,6 +668,7 @@ export default function App() {
         {/* Synthesized report (streaming) */}
         {synthesisText && (
           <div
+            className="panel"
             style={{
               marginTop: 24,
               background: "#0d0d18",
@@ -737,6 +760,7 @@ export default function App() {
         {/* Trust Meter - shows when trust score arrives */}
         {trustScore !== null && (
           <div
+            className="panel"
             style={{
               marginTop: 24,
               background: "#0d0d18",
@@ -854,7 +878,7 @@ export default function App() {
               padding: "20px 24px",
               fontFamily: "'Space Mono', monospace",
             }}
-            className="evidence-panel"
+            className="evidence-panel panel"
           >
             <div
               style={{
@@ -1135,6 +1159,7 @@ export default function App() {
         {/* Export Toolbar */}
         {isComplete && researchDocument && (
           <div
+            className="panel"
             style={{
               marginTop: 24,
               background: "#0d0d18",
