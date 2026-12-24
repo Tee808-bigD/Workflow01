@@ -180,18 +180,26 @@ export default function App() {
           >
             VERIFIABLE RESEARCH PIPELINE · AGENT SWARMS · THEME 05
           </div>
-          <h1
-            style={{
-              fontFamily: "'Space Mono', monospace",
-              fontSize: 26,
-              fontWeight: 700,
-              color: "#f1f5f9",
-              lineHeight: 1.2,
-              marginBottom: 6,
-            }}
-          >
-            Research<span style={{ color: "#00d4ff" }}>Swarm</span>
-          </h1>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 6 }}>
+            <img
+              src="/icon-192.png"
+              alt="ResearchSwarm app icon"
+              width={44}
+              height={44}
+              style={{ display: "block", flexShrink: 0 }}
+            />
+            <h1
+              style={{
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 26,
+                fontWeight: 700,
+                color: "#f1f5f9",
+                lineHeight: 1.2,
+              }}
+            >
+              Research<span style={{ color: "#00d4ff" }}>Swarm</span>
+            </h1>
+          </div>
           <p
             style={{
               fontFamily: "'Space Mono', monospace",
