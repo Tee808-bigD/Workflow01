@@ -35,7 +35,9 @@ export default function App() {
     sourceDiversityScore, setSourceDiversityScore,
     researchDocument, setResearchDocument,
     mode, setMode,
+    deepThinking, setDeepThinking,
     claimResult, setClaimResult,
+    officeDoc, setOfficeDoc,
     abortRef,
     handleRun,
     handleCancel,
@@ -260,6 +262,7 @@ export default function App() {
           }}
         >
           {/* Mode toggle: Deep Research | Claim Check */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
           <div
             role="tablist"
             aria-label="Run mode"
@@ -267,7 +270,6 @@ export default function App() {
               display: "inline-flex",
               gap: 4,
               padding: 4,
-              marginBottom: 12,
               background: "rgba(10,16,28,0.7)",
               border: "1px solid rgba(56,189,248,0.18)",
               borderRadius: 8,
@@ -307,6 +309,31 @@ export default function App() {
                 </button>
               );
             })}
+          </div>
+            <button
+              onClick={() => {
+                if (isRunning || mode === "claim") return;
+                setDeepThinking((d) => !d);
+              }}
+              disabled={mode === "claim"}
+              aria-pressed={deepThinking}
+              title="Use deeper thinking only for the final synthesis and Office document step, not for the researchers"
+              style={{
+                background: deepThinking ? "rgba(168,85,247,0.18)" : "rgba(10,16,28,0.7)",
+                color: mode === "claim" ? "#475569" : deepThinking ? "#c084fc" : "#94a3b8",
+                border: deepThinking ? "1px solid rgba(168,85,247,0.5)" : "1px solid rgba(56,189,248,0.18)",
+                borderRadius: 8,
+                padding: "7px 10px",
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 9,
+                fontWeight: 700,
+                letterSpacing: "0.05em",
+                cursor: mode === "claim" ? "not-allowed" : "pointer",
+                transition: "all 0.2s",
+              }}
+            >
+              {deepThinking ? "HIGH-QUALITY DOC: ON" : "HIGH-QUALITY DOC: OFF"}
+            </button>
           </div>
 
           {/* Example query chips */}
@@ -495,6 +522,7 @@ export default function App() {
             claimResult={claimResult}
             isRunning={isRunning}
             isComplete={isComplete}
+            officeDoc={officeDoc}
           />
         ) : (
         <FindingsPanel
@@ -504,6 +532,7 @@ export default function App() {
           runPartial={runPartial}
           synthesisText={synthesisText}
           researchDocument={researchDocument}
+          officeDoc={officeDoc}
           verificationClaims={verificationClaims}
           verificationBadges={verificationBadges}
           trustScore={trustScore}

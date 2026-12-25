@@ -1,6 +1,14 @@
 import { useState } from "react";
+import { normalizeOfficeDoc, officeDocFromClaimResult } from "../lib/officeSchema.js";
 
 const MONO = "'Space Mono', monospace";
+
+const OFFICE_BUTTONS = [
+  { kind: "xlsx", label: "EXCEL .XLSX" },
+  { kind: "docx", label: "WORD .DOCX" },
+  { kind: "pptx", label: "POWERPOINT .PPTX" },
+  { kind: "csv", label: "CSV MATRIX" },
+];
 
 const VERDICT_STYLE = {
   VERIFIED: { color: "#10b981", bg: "rgba(16,185,129,0.12)", border: "rgba(16,185,129,0.45)" },
@@ -20,9 +28,31 @@ const STANCE_STYLE = {
   neutral: { label: "NEUTRAL", color: "#94a3b8", bg: "rgba(148,163,184,0.08)", border: "rgba(148,163,184,0.3)" },
 };
 
-export default function ClaimCheckPanel({ claimResult, isRunning, isComplete }) {
+export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, officeDoc }) {
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [officeBusy, setOfficeBusy] = useState(null);
+  const [officeError, setOfficeError] = useState("");
   const doc = claimResult;
+  const effectiveOfficeDoc = officeDoc
+    ? normalizeOfficeDoc(officeDoc)
+    : doc
+      ? officeDocFromClaimResult(doc)
+      : null;
+  const officeReady = Boolean(isComplete && effectiveOfficeDoc && effectiveOfficeDoc.findings.length > 0);
+
+  const handleOfficeExport = async (kind) => {
+    if (!effectiveOfficeDoc || officeBusy) return;
+    setOfficeBusy(kind);
+    setOfficeError("");
+    try {
+      const { downloadOffice } = await import("../lib/officeExporters.ts");
+      await downloadOffice(effectiveOfficeDoc, kind);
+    } catch (err) {
+      setOfficeError(`Office export failed: ${err?.message || err}`);
+    } finally {
+      setOfficeBusy(null);
+    }
+  };
 
   const handleExport = async (format) => {
     if (!doc) return;
@@ -491,6 +521,55 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete }) 
               {previewOpen ? "HIDE PREVIEW" : "PREVIEW"}
             </button>
           </div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 10,
+              marginTop: 12,
+              paddingTop: 12,
+              borderTop: "1px dashed rgba(56,189,248,0.14)",
+            }}
+          >
+            <span style={{ fontFamily: MONO, fontSize: 10, color: "#a855f7", letterSpacing: "0.1em", fontWeight: 700 }}>
+              OFFICE PACK
+            </span>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {OFFICE_BUTTONS.map((b) => {
+                const disabled = !officeReady || Boolean(officeBusy);
+                const busy = officeBusy === b.kind;
+                return (
+                  <button
+                    key={b.kind}
+                    onClick={() => handleOfficeExport(b.kind)}
+                    disabled={disabled}
+                    title={officeReady ? `Download ${b.label}` : "Available when the check completes"}
+                    style={{
+                      background: disabled ? "rgba(30,41,59,0.5)" : "rgba(168,85,247,0.12)",
+                      color: disabled ? "#475569" : "#d8b4fe",
+                      border: disabled ? "1px solid rgba(71,85,105,0.4)" : "1px solid rgba(168,85,247,0.45)",
+                      borderRadius: 6,
+                      padding: "6px 12px",
+                      fontFamily: MONO,
+                      fontSize: 9,
+                      fontWeight: 700,
+                      cursor: disabled ? "not-allowed" : "pointer",
+                      letterSpacing: "0.06em",
+                    }}
+                  >
+                    {busy ? "BUILDING..." : b.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          {officeError && (
+            <div style={{ marginTop: 8, fontFamily: MONO, fontSize: 10, color: "#ff6b8b" }} role="alert">
+              {officeError}
+            </div>
+          )}
         </div>
 
         {/* One-page print view */}

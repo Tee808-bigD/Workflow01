@@ -1,6 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { normalizeOfficeDoc, officeDocFromResearchDocument, officeWarning } from "../lib/officeSchema.js";
 
 const MONO = "'Space Mono', monospace";
+
+const OFFICE_BUTTONS = [
+  { kind: "xlsx", label: "EXCEL .XLSX" },
+  { kind: "docx", label: "WORD .DOCX" },
+  { kind: "pptx", label: "POWERPOINT .PPTX" },
+  { kind: "csv", label: "CSV MATRIX" },
+];
+
+function deckOutline(doc) {
+  const es = doc.executiveSummary;
+  const statusCounts = { VERIFIED: 0, PARTIAL: 0, UNVERIFIED: 0 };
+  doc.findings.forEach((f) => { statusCounts[f.status] = (statusCounts[f.status] || 0) + 1; });
+  return [
+    { title: "Title", detail: `${doc.meta.title} — verdict ${es.verdict}` },
+    { title: "Executive Summary", detail: (doc.executiveSummary.keyTakeaways || []).length + " key takeaways" },
+    { title: "Verification & Source Diversity", detail: `Confidence ${es.confidenceScore} · Diversity ${es.sourceDiversityScore}` },
+    { title: "Key Findings (1 of 2)", detail: doc.findings.slice(0, 2).map((f) => `${f.id} ${f.status}`).join(" · ") || "No findings" },
+    { title: "Key Findings (2 of 2)", detail: doc.findings.slice(2, 4).map((f) => `${f.id} ${f.status}`).join(" · ") || "No findings" },
+    { title: "Evidence & Sources", detail: `${doc.sources.length} sources` },
+    { title: "Recommendations & Priority Matrix", detail: `${doc.matrix.length} rows · ${doc.recommendations.length} recommendations` },
+    { title: "Next Steps, Risks & Open Questions", detail: `${doc.riskRegister.length} risks` },
+    { title: "Appendix — Sources", detail: `${doc.sources.length} references · ${statusCounts.VERIFIED} verified / ${statusCounts.PARTIAL} partial / ${statusCounts.UNVERIFIED} unverified` },
+  ];
+}
 
 const BADGE_STYLES = {
   VERIFIED: { color: "#10b981", bg: "rgba(16,185,129,0.14)", border: "rgba(16,185,129,0.45)" },
@@ -145,6 +170,7 @@ export default function FindingsPanel({
   runPartial,
   synthesisText,
   researchDocument,
+  officeDoc,
   verificationClaims,
   verificationBadges,
   trustScore,
@@ -161,7 +187,18 @@ export default function FindingsPanel({
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [highlightUrls, setHighlightUrls] = useState({});
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewTab, setPreviewTab] = useState("doc");
+  const [officeBusy, setOfficeBusy] = useState(null);
+  const [officeError, setOfficeError] = useState("");
   const evidenceRef = useRef(null);
+
+  const effectiveOfficeDoc = useMemo(() => {
+    if (officeDoc) return normalizeOfficeDoc(officeDoc);
+    if (researchDocument) return officeDocFromResearchDocument(researchDocument);
+    return null;
+  }, [officeDoc, researchDocument]);
+  const officeReady = Boolean(isComplete && effectiveOfficeDoc && effectiveOfficeDoc.findings.length > 0);
+  const officeWarn = effectiveOfficeDoc ? officeWarning(effectiveOfficeDoc) : "";
 
   const docFindings = researchDocument?.findings;
   const researchEvents = useMemo(
@@ -293,14 +330,28 @@ export default function FindingsPanel({
     downloadDocument(researchDocument, format);
   };
 
+  const handleOfficeExport = async (kind) => {
+    if (!effectiveOfficeDoc || officeBusy) return;
+    setOfficeBusy(kind);
+    setOfficeError("");
+    try {
+      const { downloadOffice } = await import("../lib/officeExporters.ts");
+      await downloadOffice(effectiveOfficeDoc, kind);
+    } catch (err) {
+      setOfficeError(`Office export failed: ${err?.message || err}`);
+    } finally {
+      setOfficeBusy(null);
+    }
+  };
+
   const handlePrint = () => {
     const el = document.getElementById("printable-research-doc");
     if (!el) return;
-    const keepVisible = previewOpen || el.style.display === "block";
+    const restore = previewOpen && previewTab === "doc" ? "block" : "none";
     el.style.display = "block";
     window.print();
     setTimeout(() => {
-      el.style.display = keepVisible ? "block" : "none";
+      el.style.display = restore;
     }, 500);
   };
 
@@ -1212,11 +1263,193 @@ export default function FindingsPanel({
             </div>
           </div>
 
+          {/* Office pack toolbar */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 10,
+              marginTop: 12,
+              paddingTop: 12,
+              borderTop: "1px dashed rgba(56,189,248,0.14)",
+            }}
+          >
+            <span style={{ fontSize: 10, color: "#a855f7", letterSpacing: "0.1em", fontWeight: 700 }}>
+              OFFICE PACK
+            </span>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {OFFICE_BUTTONS.map((b) => {
+                const disabled = !officeReady || Boolean(officeBusy);
+                const busy = officeBusy === b.kind;
+                return (
+                  <button
+                    key={b.kind}
+                    onClick={() => handleOfficeExport(b.kind)}
+                    disabled={disabled}
+                    title={officeReady ? `Download ${b.label}` : isComplete ? "No findings to export" : "Available when the run completes"}
+                    style={{
+                      background: disabled ? "rgba(30,41,59,0.5)" : "rgba(168,85,247,0.12)",
+                      color: disabled ? "#475569" : "#d8b4fe",
+                      border: disabled ? "1px solid rgba(71,85,105,0.4)" : "1px solid rgba(168,85,247,0.45)",
+                      borderRadius: 6,
+                      padding: "6px 12px",
+                      fontFamily: MONO,
+                      fontSize: 9,
+                      fontWeight: 700,
+                      cursor: disabled ? "not-allowed" : "pointer",
+                      letterSpacing: "0.06em",
+                    }}
+                  >
+                    {busy ? "BUILDING..." : b.label}
+                  </button>
+                );
+              })}
+              <button
+                onClick={() => {
+                  setPreviewOpen(true);
+                  setPreviewTab("office");
+                }}
+                style={{
+                  background: previewOpen && previewTab === "office" ? "rgba(168,85,247,0.2)" : "transparent",
+                  color: previewOpen && previewTab === "office" ? "#d8b4fe" : "#94a3b8",
+                  border: "1px solid rgba(148,163,184,0.3)",
+                  borderRadius: 6,
+                  padding: "6px 12px",
+                  fontFamily: MONO,
+                  fontSize: 9,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  letterSpacing: "0.06em",
+                }}
+              >
+                PREVIEW TABLES / SLIDES
+              </button>
+            </div>
+          </div>
+          {officeError && (
+            <div style={{ marginTop: 8, fontFamily: MONO, fontSize: 10, color: "#ff6b8b" }} role="alert">
+              {officeError}
+            </div>
+          )}
+          {effectiveOfficeDoc && !officeReady && (
+            <div style={{ marginTop: 8, fontFamily: MONO, fontSize: 9, color: "#64748b" }}>
+              Office exports unlock when the run completes with at least one finding.
+            </div>
+          )}
+
+          {/* Preview sub-tabs */}
+          {previewOpen && (
+            <div style={{ display: "flex", gap: 6, marginTop: 14 }}>
+              {[
+                { value: "doc", label: "DOCUMENT" },
+                { value: "office", label: "TABLES & SLIDES" },
+              ].map((t) => {
+                const active = previewTab === t.value;
+                return (
+                  <button
+                    key={t.value}
+                    onClick={() => setPreviewTab(t.value)}
+                    style={{
+                      background: active ? "rgba(0,212,255,0.16)" : "transparent",
+                      color: active ? "#00d4ff" : "#94a3b8",
+                      border: active ? "1px solid rgba(0,212,255,0.4)" : "1px solid rgba(148,163,184,0.25)",
+                      borderRadius: 6,
+                      padding: "5px 10px",
+                      fontFamily: MONO,
+                      fontSize: 9,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      letterSpacing: "0.06em",
+                    }}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Office preview: claims matrix + deck outline */}
+          {previewOpen && previewTab === "office" && effectiveOfficeDoc && (
+            <div
+              style={{
+                marginTop: 12,
+                background: "#f8fafc",
+                color: "#0f172a",
+                padding: 20,
+                borderRadius: 8,
+                fontFamily: "'Segoe UI', Arial, sans-serif",
+                fontSize: 12,
+                overflowX: "auto",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                <strong style={{ fontSize: 15, color: "#0b2239" }}>Office Pack Preview</strong>
+                <span style={{ fontSize: 10, color: "#475569", fontFamily: MONO }}>
+                  {effectiveOfficeDoc.findings.length} findings · {effectiveOfficeDoc.sources.length} sources · {effectiveOfficeDoc.matrix.length} matrix rows
+                </span>
+              </div>
+              {officeWarn && (
+                <div style={{ background: "#fef3c7", border: "1px solid #f59e0b", color: "#92400e", padding: "6px 10px", borderRadius: 4, marginBottom: 12, fontWeight: 700 }}>
+                  ⚠ {officeWarn}
+                </div>
+              )}
+              <div style={{ fontFamily: MONO, fontSize: 9, letterSpacing: "0.08em", color: "#475569", marginBottom: 6 }}>
+                EXCEL — CLAIMS MATRIX SHEET
+              </div>
+              <div style={{ overflowX: "auto", marginBottom: 16 }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
+                  <thead>
+                    <tr style={{ background: "#0b2239", color: "#fff" }}>
+                      {["Claim", "Status", "Impact", "Priority", "Conf.", "Next Step"].map((h) => (
+                        <th key={h} style={{ textAlign: "left", padding: "5px 8px", fontWeight: 600 }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(effectiveOfficeDoc.matrix.length ? effectiveOfficeDoc.matrix : []).map((m, i) => {
+                      const status = effectiveOfficeDoc.findings[i]?.status || "UNVERIFIED";
+                      const bg = status === "VERIFIED" ? "#c6efce" : status === "PARTIAL" ? "#ffeb9c" : "#ffc7ce";
+                      const fg = status === "VERIFIED" ? "#006100" : status === "PARTIAL" ? "#9c5700" : "#9c0006";
+                      return (
+                        <tr key={i} style={{ borderBottom: "1px solid #e2e8f0" }}>
+                          <td style={{ padding: "5px 8px" }}>{m.initiativeOrClaim}</td>
+                          <td style={{ padding: "5px 8px" }}><span style={{ background: bg, color: fg, fontWeight: 700, padding: "1px 6px", borderRadius: 3 }}>{status}</span></td>
+                          <td style={{ padding: "5px 8px" }}>{m.impact}</td>
+                          <td style={{ padding: "5px 8px" }}>{m.priority}</td>
+                          <td style={{ padding: "5px 8px" }}>{m.confidence}</td>
+                          <td style={{ padding: "5px 8px" }}>{m.nextStep}</td>
+                        </tr>
+                      );
+                    })}
+                    {effectiveOfficeDoc.matrix.length === 0 && (
+                      <tr><td colSpan={6} style={{ padding: "8px", color: "#64748b" }}>No matrix rows yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <div style={{ fontFamily: MONO, fontSize: 9, letterSpacing: "0.08em", color: "#475569", marginBottom: 6 }}>
+                POWERPOINT — DECK OUTLINE (16:9, speaker notes on every slide)
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 8 }}>
+                {deckOutline(effectiveOfficeDoc).map((s, i) => (
+                  <div key={i} style={{ background: "#0b1220", color: "#e2e8f0", borderRadius: 6, padding: "8px 10px", border: "1px solid #1e3a5f" }}>
+                    <div style={{ fontSize: 8, color: "#22d3ee", fontFamily: MONO, letterSpacing: "0.08em", marginBottom: 3 }}>SLIDE {i + 1}</div>
+                    <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 2 }}>{s.title}</div>
+                    <div style={{ fontSize: 10, color: "#94a3b8" }}>{s.detail}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Document Preview (hidden until preview or print) */}
           <div
             id="printable-research-doc"
             style={{
-              display: previewOpen ? "block" : "none",
+              display: previewOpen && previewTab === "doc" ? "block" : "none",
               marginTop: 14,
               background: "#fff",
               color: "#000",

@@ -126,6 +126,7 @@ export function useSwarmOrchestrator() {
   const [deepThinking, setDeepThinking] = useState(false);
   const [mode, setMode] = useState<"research" | "claim">("research");
   const [claimResult, setClaimResult] = useState<any>(null);
+  const [officeDoc, setOfficeDoc] = useState<any>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const limiterRef = useRef<WindowLimiter>(new WindowLimiter(2, 500, 25));
@@ -159,6 +160,7 @@ export function useSwarmOrchestrator() {
     setEchoChamber(false);
     setTrustDomains([]);
     setClaimResult(null);
+    setOfficeDoc(null);
   }, []);
 
   const handleCancel = useCallback(() => {
@@ -195,6 +197,7 @@ export function useSwarmOrchestrator() {
     }
     if (event === "document") setResearchDocument(payload);
     if (event === "claim_result") setClaimResult(payload);
+    if (event === "office_doc") setOfficeDoc(payload);
     if (event === "agent_status") {
       setAgentStates((prev: any) => ({
         ...prev,
@@ -270,7 +273,7 @@ export function useSwarmOrchestrator() {
       const planRes = await fetch(API_URL, {
         method: "POST",
         headers: apiHeaders(),
-        body: JSON.stringify({ action: "plan", payload: { question: question.trim(), deepThinking } }),
+                  body: JSON.stringify({ action: "plan", payload: { question: question.trim(), deepThinking: false } }),
         signal,
       });
       if (!planRes.ok) throw new Error(await readError(planRes, `Plan failed (${planRes.status})`));
@@ -297,7 +300,7 @@ export function useSwarmOrchestrator() {
           const res = await fetch(API_URL, {
             method: "POST",
             headers: apiHeaders(),
-            body: JSON.stringify({ action: "research", payload: { question: question.trim(), subtask, angles: subtask.angles, deepThinking } }),
+            body: JSON.stringify({ action: "research", payload: { question: question.trim(), subtask, angles: subtask.angles, deepThinking: false } }),
             signal,
           });
           if (!res.ok) throw new Error(await readError(res, `Research failed (${res.status})`));
@@ -386,6 +389,7 @@ export function useSwarmOrchestrator() {
     deepThinking, setDeepThinking,
     mode, setMode,
     claimResult, setClaimResult,
+    officeDoc, setOfficeDoc,
     abortRef,
     handleRun,
     handleCancel,

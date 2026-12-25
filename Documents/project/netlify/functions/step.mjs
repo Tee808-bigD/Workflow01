@@ -1,4 +1,11 @@
 // netlify/functions/step.mjs
+import {
+  officeDocFromResearchDocument,
+  officeDocFromClaimResult,
+  applyOfficeExtras,
+  parseOfficeExtras,
+} from "../../src/lib/officeSchema.js";
+
 const NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 // Fast NVIDIA NIM model. Override with NVIDIA_MODEL if you want another one.
 // Note: qwen/qwen4-35b-a3b can take 60-80s per call, which exceeds the Netlify
@@ -905,6 +912,51 @@ async function handleResearch(payload, emit, signal) {
   emit("done", { final: false });
 }
 
+// ─── Document Architect: one small structured call for the Office package extras ──
+const DOC_ARCH_SYSTEM = `You are a consulting document architect. Using ONLY the research findings provided, return ONLY valid JSON (no markdown, no prose) with this exact shape:
+{"bottomLine":"two sentences, bottom line up front","keyTakeaways":["short takeaway"],"matrix":[{"initiativeOrClaim":"...","effort":"LOW|MED|HIGH","impact":"LOW|MED|HIGH","confidence":0,"owner":"...","priority":"P1|P2|P3","nextStep":"..."}],"riskRegister":[{"risk":"...","likelihood":"LOW|MED|HIGH","severity":"LOW|MED|HIGH","mitigation":"..."}],"recommendations":[{"title":"...","rationale":"...","priority":"HIGH|MEDIUM|LOW","nextSteps":["..."]}]}
+Rules: use BLUF and MECE thinking. Do not invent facts, numbers, or URLs. Every item must come from the provided findings. Max 5 matrix rows, 5 risks, 4 recommendations, 4 takeaways. Keep each text field short.`;
+
+async function buildOfficeExtras({ question, researchResults, verificationData, claimVerification, isPartial, deepThinking, emit, signal }) {
+  const startedAt = Date.now();
+  const statusByIndex = new Map((claimVerification?.byResult || []).map((v) => [v.index, v.status]));
+  const digest = researchResults
+    .map((r, i) => `Finding ${i + 1} [${statusByIndex.get(r.index) || "UNVERIFIED"}] ${r.subtask}\n${String(r.content || "").slice(0, 700)}\nSources: ${(r.sources || []).map((s) => s.domain).join(", ") || "none"}`)
+    .join("\n\n");
+  const messages = [
+    { role: "system", content: DOC_ARCH_SYSTEM },
+    {
+      role: "user",
+      content: `Question: ${question}\nTrust Score: ${verificationData.score}/100\nSource Diversity: ${verificationData.sourceDiversityScore}/100 (${verificationData.domains.join(", ")})\nEcho chamber: ${verificationData.echoChamber}\n${isPartial ? "PARTIAL RUN: some researchers failed, so data is incomplete.\n" : ""}\nFindings:\n${digest}`,
+    },
+  ];
+  const opts = { thinking: false, deepThinking: !!deepThinking, max_tokens: 1200, agent: "document_architect", emit, signal };
+  try {
+    emit("trace", { agent: "system", text: "Document Architect: building the executive Office package..." });
+    const out = await completeJSON(messages, opts);
+    let usage = out.usage || {};
+    let extras = parseOfficeExtras(parseJSON(out.content));
+    if (!extras) {
+      emit("trace", { agent: "system", text: "Document Architect JSON failed validation; running one repair call." });
+      const repair = await completeJSON(
+        [
+          ...messages,
+          { role: "assistant", content: String(out.content || "").slice(0, 4000) },
+          { role: "user", content: "Fix the JSON to match the schema exactly. Do not add new facts. Return ONLY the JSON object." },
+        ],
+        { ...opts, max_tokens: 1200 }
+      );
+      extras = parseOfficeExtras(parseJSON(repair.content));
+      usage = repair.usage || usage;
+    }
+    return { extras, usage, latencyMs: Date.now() - startedAt, ok: !!extras };
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    emit("trace", { agent: "system", text: `Document Architect failed (${err?.message || err}); using deterministic Office fallback.` });
+    return { extras: null, usage: {}, latencyMs: Date.now() - startedAt, ok: false };
+  }
+}
+
 async function handleSynthesize(payload, emit, signal) {
   const question = String(payload?.question || "").trim();
   const deepThinking = !!payload?.deepThinking;
@@ -954,10 +1006,26 @@ async function handleSynthesize(payload, emit, signal) {
     },
   ];
 
+  // Document Architect runs in parallel with the main synthesis so netlify time limits are safe.
+  const docArchPromise = buildOfficeExtras({
+    question,
+    researchResults,
+    verificationData,
+    claimVerification,
+    isPartial,
+    deepThinking,
+    emit,
+    signal,
+  }).catch((err) => {
+    if (err?.name === "AbortError") throw err;
+    return { extras: null, usage: {}, latencyMs: 0, ok: false };
+  });
+
   const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: 750, temperature: 0.4, agent: "synthesizer", emit, signal }, emit, signal);
   const synthText = synthOut.text;
   const synthUsage = synthOut.usage || {};
   const synthLatencyMs = Date.now() - synStart;
+  const docArch = await docArchPromise;
 
   emit("agent_status", { agent: "synthesizer", status: "done", latencyMs: synthLatencyMs });
   emit("trace", { agent: "system", text: "Generating structured research document..." });
@@ -973,13 +1041,15 @@ async function handleSynthesize(payload, emit, signal) {
   const countTokens = (u) => Number(u?.total_tokens || 0) || (Number(u?.prompt_tokens || 0) + Number(u?.completion_tokens || 0));
   const plannerUsage = payload?.plannerUsage || {};
   const researcherTokens = researchResults.reduce((sum, r) => sum + countTokens(r.usage), 0);
-  const totalTokens = countTokens(plannerUsage) + researcherTokens + countTokens(synthUsage);
+  const docArchTokens = countTokens(docArch.usage);
+  const totalTokens = countTokens(plannerUsage) + researcherTokens + countTokens(synthUsage) + docArchTokens;
   const totalLatencyMs = Date.now() - (Number(payload?.start) || synStart);
   const plannerLatencyMs = Number(payload?.plannerLatencyMs || 0);
   const perAgentLatencyMs = {
     planner: plannerLatencyMs,
     ...Object.fromEntries(researchResults.map((r) => [`researcher_${r.index}`, r.latencyMs || 0])),
     synthesizer: synthLatencyMs,
+    document_architect: docArch.latencyMs || 0,
   };
   const recommendations = buildRecommendations({ question, researchResults, verificationData, claimVerification, isPartial });
 
@@ -1009,6 +1079,20 @@ async function handleSynthesize(payload, emit, signal) {
   };
 
   emit("document", researchDocument);
+
+  // ─── OfficeDocumentPackage for Excel / Word / PowerPoint exports ──
+  const officeBase = officeDocFromResearchDocument(researchDocument, {
+    trustScore: verificationData.score,
+    sourceDiversityScore: verificationData.sourceDiversityScore,
+    perAgentLatencyMs,
+    domains: verificationData.domains,
+  });
+  const officeDoc = applyOfficeExtras(officeBase, docArch.extras);
+  officeDoc.meta.model = MODEL;
+  officeDoc.metrics = { ...(officeDoc.metrics || {}), totalLatencyMs, totalTokens, perAgentLatencyMs, domains: verificationData.domains, model: MODEL };
+  emit("trace", { agent: "system", text: `Office package ready: ${officeDoc.findings.length} findings, ${officeDoc.sources.length} sources, ${officeDoc.matrix.length} matrix rows, ${officeDoc.riskRegister.length} risks (${docArch.ok ? "model extras" : "deterministic fallback"}).` });
+  emit("office_doc", officeDoc);
+
   emit("metrics", {
     totalLatencyMs,
     totalTokens,
@@ -1016,6 +1100,7 @@ async function handleSynthesize(payload, emit, signal) {
       planner: countTokens(plannerUsage),
       researchers: researcherTokens,
       synthesizer: countTokens(synthUsage),
+      document_architect: docArchTokens,
     },
     estimatedCostUsd: 0,
     perAgentLatencyMs,
@@ -1351,6 +1436,7 @@ async function handleClaimCheck(payload, emit, signal) {
     },
   };
 
+  emit("office_doc", officeDocFromClaimResult(result));
   emit("claim_result", result);
   emit("metrics", {
     totalLatencyMs,
