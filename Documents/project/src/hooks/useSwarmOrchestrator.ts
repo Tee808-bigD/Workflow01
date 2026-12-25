@@ -124,6 +124,8 @@ export function useSwarmOrchestrator() {
   const [activeTab, setActiveTab] = useState("trace");
   const [exportFormat, setExportFormat] = useState("md");
   const [deepThinking, setDeepThinking] = useState(false);
+  const [mode, setMode] = useState<"research" | "claim">("research");
+  const [claimResult, setClaimResult] = useState<any>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const limiterRef = useRef<WindowLimiter>(new WindowLimiter(2, 500, 25));
@@ -156,6 +158,7 @@ export function useSwarmOrchestrator() {
     setTrustDiversity(0);
     setEchoChamber(false);
     setTrustDomains([]);
+    setClaimResult(null);
   }, []);
 
   const handleCancel = useCallback(() => {
@@ -191,6 +194,7 @@ export function useSwarmOrchestrator() {
       if (payload.score != null) setTrustScore(payload.score);
     }
     if (event === "document") setResearchDocument(payload);
+    if (event === "claim_result") setClaimResult(payload);
     if (event === "agent_status") {
       setAgentStates((prev: any) => ({
         ...prev,
@@ -246,6 +250,22 @@ export function useSwarmOrchestrator() {
     plannerLatencyRef.current = 0;
 
     try {
+      // Claim Check (Newsroom) mode: one fast targeted request.
+      if (mode === "claim") {
+        const res = await fetch(API_URL, {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify({ action: "claim_check", payload: { claim: question.trim() } }),
+          signal,
+        });
+        if (!res.ok) throw new Error(await readError(res, `Claim check failed (${res.status})`));
+        await readSSE(res, (event, payload) => {
+          forward(event, payload);
+        }, signal);
+        setIsRunning(false);
+        return;
+      }
+
       // Step 1: combined plan
       const planRes = await fetch(API_URL, {
         method: "POST",
@@ -333,7 +353,7 @@ export function useSwarmOrchestrator() {
     } finally {
       setIsRunning(false);
     }
-  }, [question, isRunning, resetState, forward, deepThinking]);
+  }, [question, isRunning, resetState, forward, deepThinking, mode]);
 
   return {
     question, setQuestion,
@@ -364,6 +384,8 @@ export function useSwarmOrchestrator() {
     activeTab, setActiveTab,
     exportFormat, setExportFormat,
     deepThinking, setDeepThinking,
+    mode, setMode,
+    claimResult, setClaimResult,
     abortRef,
     handleRun,
     handleCancel,

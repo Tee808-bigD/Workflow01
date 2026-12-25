@@ -182,7 +182,7 @@ function AgentDAGView({ events }) {
           const num = agentName.split('_')[1];
           statusMap[`Researcher_${num}`] = event.status;
           statusMap.Researcher = event.status;
-        } else if (agentName === 'synthesizer') {
+        } else if (agentName === 'synthesizer' || agentName === 'claim_verifier') {
           statusMap.Synthesizer = event.status;
         }
       }

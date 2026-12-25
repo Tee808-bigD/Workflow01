@@ -32,6 +32,51 @@ type LayerSpec = {
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
+// Safe rounded-rect path for browsers without ctx.roundRect (Chrome <99, Safari <16, Firefox <112).
+function safeRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2);
+  if (typeof (ctx as any).roundRect === "function") {
+    ctx.beginPath();
+    (ctx as any).roundRect(x, y, w, h, radius);
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+  }
+}
+
+const MOTION_KEY = "swarm_motion";
+
+// Manual override so users on Battery Saver / reduced-motion can still see the animation.
+export function getSwarmMotion(): boolean {
+  try {
+    return localStorage.getItem(MOTION_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+export function setSwarmMotion(on: boolean) {
+  try {
+    if (on) localStorage.setItem(MOTION_KEY, "on");
+    else localStorage.removeItem(MOTION_KEY);
+  } catch {}
+  try {
+    window.dispatchEvent(new Event("swarm-motion"));
+  } catch {}
+}
+
 export const SnowyMountainBackground = React.memo(function SnowyMountainBackground() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
@@ -42,9 +87,12 @@ export const SnowyMountainBackground = React.memo(function SnowyMountainBackgrou
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let w = (canvas.width = window.innerWidth);
-    let h = (canvas.height = window.innerHeight);
+    const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let forceMotion = getSwarmMotion();
+    let reduced = prefersReduced && !forceMotion;
+    console.info("[BG] reducedMotion:", prefersReduced, "roundRect:", typeof (ctx as any).roundRect);
+    let w = (canvas.width = Math.max(1, window.innerWidth || 1));
+    let h = (canvas.height = Math.max(1, window.innerHeight || 1));
     let raf = 0;
     let t = 0;
 
@@ -277,15 +325,13 @@ export const SnowyMountainBackground = React.memo(function SnowyMountainBackgrou
       ctx.fillStyle = "#12324f";
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.roundRect(-7, -26, 14, 17, 5.5);
+      safeRoundRect(ctx, -7, -26, 14, 17, 5.5);
       ctx.fill();
       ctx.stroke();
 
       // scarf and fluttering tail
       ctx.fillStyle = accent;
-      ctx.beginPath();
-      ctx.roundRect(-6.5, -26.5, 13, 3.4, 1.7);
+      safeRoundRect(ctx, -6.5, -26.5, 13, 3.4, 1.7);
       ctx.fill();
       ctx.beginPath();
       ctx.moveTo(-6, -24);
@@ -423,8 +469,7 @@ export const SnowyMountainBackground = React.memo(function SnowyMountainBackgrou
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = "#132130";
-      ctx.beginPath();
-      ctx.roundRect(-2, -69, 19, 4.5, 2);
+      safeRoundRect(ctx, -2, -69, 19, 4.5, 2);
       ctx.fill();
       ctx.fillStyle = "#ffce6b";
       ctx.shadowColor = "#ffb347";
@@ -823,18 +868,61 @@ export const SnowyMountainBackground = React.memo(function SnowyMountainBackgrou
     };
 
     const loop = () => {
-      if (!reduced) {
+      raf = 0;
+      if (!reduced && !document.hidden) {
         t += 0.016;
         sceneTime += 0.016;
       }
-      render();
+      try {
+        render();
+      } catch (err) {
+        // One drawing error must never kill the animation loop.
+        console.error("Background render error:", err);
+      }
       if (!reduced) raf = requestAnimationFrame(loop);
     };
 
+    const startLoop = () => {
+      if (reduced) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        try {
+          render();
+        } catch (err) {
+          console.error("Background render error:", err);
+        }
+        return;
+      }
+      if (!raf) raf = requestAnimationFrame(loop);
+    };
+
+    const onVisibility = () => {
+      if (!document.hidden && !reduced) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(loop);
+      }
+    };
+
+    const onMotionChange = () => {
+      forceMotion = getSwarmMotion();
+      const nextReduced = prefersReduced && !forceMotion;
+      if (nextReduced === reduced) return;
+      reduced = nextReduced;
+      startLoop();
+    };
+
     const onResize = () => {
-      w = canvas.width = window.innerWidth;
-      h = canvas.height = window.innerHeight;
-      if (reduced) render();
+      w = canvas.width = Math.max(1, window.innerWidth || 1);
+      h = canvas.height = Math.max(1, window.innerHeight || 1);
+      if (reduced) {
+        try {
+          render();
+        } catch (err) {
+          console.error("Background render error:", err);
+        }
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -844,12 +932,18 @@ export const SnowyMountainBackground = React.memo(function SnowyMountainBackgrou
 
     window.addEventListener("resize", onResize);
     window.addEventListener("pointermove", onPointerMove);
-    loop();
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("swarm-motion", onMotionChange);
+    window.addEventListener("storage", onMotionChange);
+    startLoop();
 
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("swarm-motion", onMotionChange);
+      window.removeEventListener("storage", onMotionChange);
     };
   }, []);
 

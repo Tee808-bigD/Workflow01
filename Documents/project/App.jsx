@@ -2,8 +2,9 @@ import { useState } from "react";
 import { useSwarmOrchestrator } from "./src/hooks/useSwarmOrchestrator";
 import ProcessPanel from "./src/components/ProcessPanel.jsx";
 import FindingsPanel from "./src/components/FindingsPanel.jsx";
+import ClaimCheckPanel from "./src/components/ClaimCheckPanel.jsx";
 import MetricsPanel from "./src/components/MetricsPanel.jsx";
-import { SnowyMountainBackground } from "./src/components/SnowyMountainBackground.tsx";
+import { SnowyMountainBackground, getSwarmMotion, setSwarmMotion } from "./src/components/SnowyMountainBackground.tsx";
 
 export default function App() {
   const orch = useSwarmOrchestrator();
@@ -33,6 +34,8 @@ export default function App() {
     verificationClaims, setVerificationClaims,
     sourceDiversityScore, setSourceDiversityScore,
     researchDocument, setResearchDocument,
+    mode, setMode,
+    claimResult, setClaimResult,
     abortRef,
     handleRun,
     handleCancel,
@@ -40,6 +43,13 @@ export default function App() {
 
   const [processOpen, setProcessOpen] = useState(false);
   const [processTab, setProcessTab] = useState("dag");
+  const [motionOn, setMotionOn] = useState(() => getSwarmMotion());
+
+  const handleToggleMotion = () => {
+    const next = !motionOn;
+    setSwarmMotion(next);
+    setMotionOn(next);
+  };
 
   const scrollToProcess = () => {
     setTimeout(() => {
@@ -146,8 +156,11 @@ export default function App() {
 
         @media print {
           body * { visibility: hidden; }
-          #printable-research-doc, #printable-research-doc * { visibility: visible; }
-          #printable-research-doc { position: absolute; inset: 0; background: white; color: black; padding: 24px; }
+          #printable-research-doc, #printable-research-doc *,
+          #printable-claim-doc, #printable-claim-doc * { visibility: visible; }
+          #printable-research-doc,
+          #printable-claim-doc { position: absolute; inset: 0; background: white; color: black; padding: 24px; }
+          #printable-claim-doc { display: block !important; }
           .no-print { display: none !important; }
           a[href]::after { content: " (" attr(href) ")"; font-size: 11px; color: #555; }
           .finding { break-inside: avoid; page-break-inside: avoid; }
@@ -199,6 +212,29 @@ export default function App() {
             >
               Research<span style={{ color: "#00d4ff" }}>Swarm</span>
             </h1>
+            <button
+              onClick={handleToggleMotion}
+              title="Force the winter background animation even when reduced motion is on"
+              aria-pressed={motionOn}
+              className="no-print"
+              style={{
+                marginLeft: "auto",
+                background: motionOn ? "rgba(0,212,255,0.14)" : "rgba(10,16,28,0.7)",
+                color: motionOn ? "#00d4ff" : "#94a3b8",
+                border: motionOn ? "1px solid rgba(0,212,255,0.45)" : "1px solid rgba(56,189,248,0.18)",
+                borderRadius: 6,
+                padding: "5px 10px",
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 9,
+                fontWeight: 700,
+                letterSpacing: "0.06em",
+                cursor: "pointer",
+                transition: "all 0.2s",
+                flexShrink: 0,
+              }}
+            >
+              {motionOn ? "MOTION: ON" : "MOTION: AUTO"}
+            </button>
           </div>
           <p
             style={{
@@ -223,13 +259,70 @@ export default function App() {
             marginBottom: 16,
           }}
         >
+          {/* Mode toggle: Deep Research | Claim Check */}
+          <div
+            role="tablist"
+            aria-label="Run mode"
+            style={{
+              display: "inline-flex",
+              gap: 4,
+              padding: 4,
+              marginBottom: 12,
+              background: "rgba(10,16,28,0.7)",
+              border: "1px solid rgba(56,189,248,0.18)",
+              borderRadius: 8,
+            }}
+          >
+            {[
+              { value: "research", label: "Deep Research" },
+              { value: "claim", label: "Claim Check" },
+            ].map((m) => {
+              const active = mode === m.value;
+              return (
+                <button
+                  key={m.value}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    if (isRunning) return;
+                    setMode(m.value);
+                    setErrorMessage("");
+                  }}
+                  disabled={isRunning && !active}
+                  style={{
+                    background: active ? "rgba(0,212,255,0.16)" : "transparent",
+                    color: active ? "#00d4ff" : "#94a3b8",
+                    border: active ? "1px solid rgba(0,212,255,0.45)" : "1px solid transparent",
+                    borderRadius: 6,
+                    padding: "5px 14px",
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    letterSpacing: "0.06em",
+                    cursor: isRunning && !active ? "not-allowed" : "pointer",
+                    transition: "all 0.2s",
+                  }}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+
           {/* Example query chips */}
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
-            {[
-              "Compare the latest LLM architectures",
-              "Analyze RAG impact on hallucination rates",
-              "Summarize recent agent orchestration papers",
-            ].map((q) => (
+            {(mode === "claim"
+              ? [
+                  "Drinking coffee reduces the risk of dementia",
+                  "Mars has liquid water at its south pole",
+                  "The new policy takes effect on January 1",
+                ]
+              : [
+                  "Compare the latest LLM architectures",
+                  "Analyze RAG impact on hallucination rates",
+                  "Summarize recent agent orchestration papers",
+                ]
+            ).map((q) => (
               <button
                 key={q}
                 onClick={() => setQuestion(q)}
@@ -264,7 +357,11 @@ export default function App() {
           <textarea
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask a research question..."
+            placeholder={
+              mode === "claim"
+                ? "Paste a headline, a single claim, or a short paragraph..."
+                : "Ask a research question..."
+            }
             rows={2}
             aria-label="Research question input"
             style={{
@@ -301,7 +398,9 @@ export default function App() {
                 letterSpacing: "0.04em",
               }}
             >
-              Ask one research question for best results.
+              {mode === "claim"
+                ? "Claim Check runs two quick search passes, one verifier call, and a domain diversity guard."
+                : "Ask one research question for best results."}
             </span>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {isRunning && (
@@ -348,7 +447,7 @@ export default function App() {
                   transition: "all 0.2s",
                 }}
               >
-                {isRunning ? "RUNNING..." : "LAUNCH SWARM ⬡"}
+                {isRunning ? "RUNNING..." : mode === "claim" ? "CHECK CLAIM ⬡" : "LAUNCH SWARM ⬡"}
               </button>
             </div>
           </div>
@@ -391,6 +490,13 @@ export default function App() {
         )}
 
         {/* Primary panel: answer first */}
+        {mode === "claim" ? (
+          <ClaimCheckPanel
+            claimResult={claimResult}
+            isRunning={isRunning}
+            isComplete={isComplete}
+          />
+        ) : (
         <FindingsPanel
           events={events}
           isRunning={isRunning}
@@ -410,6 +516,7 @@ export default function App() {
           onToggleProcess={handleToggleProcess}
           onViewProcess={handleViewProcess}
         />
+        )}
 
         {/* Secondary panel: process on demand */}
         <ProcessPanel

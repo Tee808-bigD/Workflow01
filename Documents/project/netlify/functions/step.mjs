@@ -1028,6 +1028,349 @@ async function handleSynthesize(payload, emit, signal) {
   emit("done", { final: true, report: synthText, trustScore: verificationData.score, partial: isPartial });
 }
 
+// ─── Claim Check (Newsroom) mode ─────────────────────────────
+const SECOND_LEVEL_SUFFIXES = new Set([
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "com.au", "net.au", "org.au", "edu.au", "gov.au",
+  "co.nz", "org.nz", "ac.nz", "co.jp", "ne.jp", "or.jp", "ac.jp", "com.cn", "net.cn", "org.cn",
+  "gov.cn", "co.in", "net.in", "org.in", "ac.in", "gov.in", "com.br", "co.za", "com.sg", "co.kr",
+  "com.mx", "com.tr", "co.il",
+]);
+
+function rootDomain(input) {
+  let host = String(input || "").trim().toLowerCase();
+  if (!host) return "";
+  if (host.includes("://")) {
+    try { host = new URL(host).hostname; } catch {}
+  } else if (host.includes("/")) {
+    host = host.split("/")[0];
+  }
+  host = host.replace(/^www\./, "").replace(/:\d+$/, "").replace(/\.$/, "");
+  if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return host;
+  const parts = host.split(".");
+  if (parts.length <= 2) return host;
+  const lastTwo = parts.slice(-2).join(".");
+  if (SECOND_LEVEL_SUFFIXES.has(lastTwo) && parts.length >= 3) return parts.slice(-3).join(".");
+  return lastTwo;
+}
+
+const PEER_REVIEWED_HINTS = ["arxiv.org", "pubmed", "ncbi.nlm.nih.gov", "nature.com", "science.org", "sciencedirect", "springer", "wiley", "cell.com", "plos.org", "biorxiv", "jstor", "doi.org", "thelancet", "bmj.com", "nejm.org", "frontiersin.org", "mdpi.com", "tandfonline", "sagepub", "ieee.org", "acm.org"];
+const INDEPENDENT_REPORTING_HINTS = ["reuters.com", "apnews.com", "bbc.", "nytimes.com", "theguardian.com", "washingtonpost.com", "wsj.com", "ft.com", "economist.com", "npr.org", "pbs.org", "cbc.ca", "abc.net.au", "aljazeera.com", "bloomberg.com", "cnn.com", "nbcnews.com", "cbsnews.com", "politico.com", "axios.com", "propublica.org", "snopes.com", "politifact.com", "fullfact.org", "factcheck.org", "afp.com", "usatoday.com", "latimes.com", "thehill.com", "newsweek.com", "time.com", "forbes.com", "dw.com", "france24.com"];
+
+function sourceCategory(domain) {
+  const d = String(domain || "").toLowerCase();
+  if (!d) return "other";
+  if (d.endsWith(".gov") || d.endsWith(".mil") || d.endsWith(".edu") || d.endsWith(".ac.uk") || d.includes(".gov.") || d.includes(".edu.") || d.includes(".mil.") || d.endsWith("europa.eu") || d.endsWith("un.org") || d.endsWith("who.int")) return "official";
+  if (PEER_REVIEWED_HINTS.some((h) => d.includes(h))) return "peer_reviewed";
+  if (INDEPENDENT_REPORTING_HINTS.some((h) => d.includes(h))) return "independent_reporting";
+  return "other";
+}
+
+const CLAIM_CATEGORY_HINTS = [
+  { key: "independent_reporting", hint: "Add independent reporting (e.g. Reuters, AP, BBC)" },
+  { key: "official", hint: "Add an official primary source (e.g. .gov, .edu, or the issuing organisation)" },
+  { key: "peer_reviewed", hint: "Add a peer-reviewed source (e.g. PubMed, Nature, arXiv)" },
+];
+
+// Deduplicate by root domain, then score diversity from the unique root domains.
+function computeClaimDiversity(allSources) {
+  const list = (allSources || []).filter((s) => s && s.url);
+  const groups = new Map();
+  for (const s of list) {
+    const root = rootDomain(s.domain || s.url);
+    if (!root) continue;
+    if (!groups.has(root)) groups.set(root, { domain: root, count: 0, urls: [] });
+    const g = groups.get(root);
+    g.count += 1;
+    g.urls.push(s.url);
+  }
+  const breakdown = [...groups.values()]
+    .sort((a, b) => b.count - a.count || a.domain.localeCompare(b.domain))
+    .map((g) => ({ domain: g.domain, count: g.count }));
+  const uniqueRootDomains = breakdown.length;
+  const total = list.length;
+  const largestShare = total > 0 ? breakdown[0].count / total : 0;
+  let score = 0;
+  if (uniqueRootDomains > 0) {
+    score = Math.round(100 * (1 - largestShare) * Math.min(1, uniqueRootDomains / 3));
+    score = Math.max(0, Math.min(100, score));
+  }
+  const singleDomainCluster = uniqueRootDomains === 1;
+  const categories = [...new Set(breakdown.map((b) => sourceCategory(b.domain)))];
+  const missingSources = [];
+  if (total === 0) {
+    missingSources.push("Add independent reporting, official primary source, peer-reviewed source");
+  } else {
+    for (const c of CLAIM_CATEGORY_HINTS) if (!categories.includes(c.key)) missingSources.push(c.hint);
+    if (singleDomainCluster) missingSources.push(`Add another independent root domain (all sources are from ${breakdown[0].domain})`);
+    else if (missingSources.length === 0 && score < 35) missingSources.push("Add more independent root domains to raise the diversity score");
+  }
+  return {
+    score,
+    uniqueRootDomains,
+    totalSources: total,
+    breakdown,
+    domainsFound: breakdown.map((b) => b.domain),
+    singleDomainCluster,
+    categories,
+    missingSources,
+  };
+}
+
+const CLAIM_GUIDANCE = {
+  VERIFIED: "READY",
+  PARTIAL: "HOLD — NEEDS SECOND SOURCE",
+  UNVERIFIED: "DO NOT PUBLISH (UNSUPPORTED)",
+};
+
+function normalizeVerdict(v) {
+  const s = String(v || "").toUpperCase();
+  if (s.includes("VERIFIED") && !s.includes("UNVERIFIED")) return "VERIFIED";
+  if (s.includes("PARTIAL")) return "PARTIAL";
+  return "UNVERIFIED";
+}
+
+async function handleClaimCheck(payload, emit, signal) {
+  const claim = String(payload?.claim || payload?.question || "").trim().slice(0, 2000);
+  if (!claim) throw new Error("Missing claim text");
+  const startedAt = Date.now();
+  const shortClaim = claim.replace(/\s+/g, " ").slice(0, 110);
+
+  emit("trace", { agent: "claim_verifier", text: `Claim Check mode: verifying claim (${claim.length} chars)` });
+
+  // Max 2 researchers: one searches the claim itself, one searches fact-check / official angles.
+  const queries = [
+    { agent: "researcher_1", query: shortClaim },
+    { agent: "researcher_2", query: `${shortClaim} fact check official source` },
+  ];
+  for (const q of queries) {
+    emit("agent_status", { agent: q.agent, status: "running" });
+    emit("search_start", { agent: q.agent, query: q.query });
+  }
+
+  const searchOut = await Promise.all(
+    queries.map((q) => searchWeb(q.query, { signal, emit, agent: q.agent, maxLinks: 5, maxImages: 2 }))
+  );
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+  const seenUrls = new Set();
+  const sources = [];
+  for (const out of searchOut) {
+    for (const s of out.sources || []) {
+      if (!s.url || seenUrls.has(s.url)) continue;
+      seenUrls.add(s.url);
+      sources.push(s);
+      if (sources.length >= 8) break;
+    }
+    if (sources.length >= 8) break;
+  }
+  const seenImgs = new Set();
+  const images = [];
+  for (const out of searchOut) {
+    for (const img of out.images || []) {
+      if (!img.url || seenImgs.has(img.url)) continue;
+      seenImgs.add(img.url);
+      images.push(img);
+      if (images.length >= 4) break;
+    }
+    if (images.length >= 4) break;
+  }
+
+  queries.forEach((q) => emit("agent_status", { agent: q.agent, status: "done" }));
+  emit("trace", { agent: "claim_verifier", text: `Found ${sources.length} sources, ${images.length} images` });
+  if (sources.length > 0) emit("search_results", { agent: "claim_verifier", results: sources, angleType: "claim" });
+  if (images.length > 0) emit("image_results", { agent: "claim_verifier", images, angleType: "claim" });
+
+  // Diversity check (dedupes by root domain).
+  emit("agent_status", { agent: "diversity_check", status: "running" });
+  const diversity = computeClaimDiversity(sources);
+  emit("trace", {
+    agent: "diversity_check",
+    text: `Root domains: ${diversity.domainsFound.join(", ") || "none"} | Diversity: ${diversity.score}/100${diversity.singleDomainCluster ? " | Single-domain cluster" : ""}`,
+  });
+  emit("agent_status", { agent: "diversity_check", status: "done" });
+
+  // One short claim-verifier call (no deep thinking, capped output).
+  emit("agent_status", { agent: "claim_verifier", status: "running" });
+  const context = sources.length > 0
+    ? sources.map((s, i) => `[${i + 1}] ${s.title} (${rootDomain(s.domain || s.url)}) ${s.url}\n${String(s.snippet || "").slice(0, 450)}`).join("\n")
+    : "No search results were found.";
+  const messages = [
+    {
+      role: "system",
+      content: `You are a newsroom claim verifier. Decide whether the claim is supported by the provided search sources. Return ONLY valid JSON with this shape: {"verdict":"VERIFIED"|"PARTIAL"|"UNVERIFIED","summary":"one or two sentences","evidence":[{"url":"...","stance":"supports"|"contradicts"|"neutral","explanation":"short reason"}],"missingSources":["short hint"]}. Rules: use only the provided URLs. VERIFIED needs support from at least 2 independent root domains. PARTIAL means support from only 1 root domain, mixed evidence, or a single-domain cluster. UNVERIFIED means no source supports the claim, sources contradict it, or no sources exist. Keep each explanation under 30 words. No markdown, no prose outside the JSON.`,
+    },
+    {
+      role: "user",
+      content: `Claim: ${claim}\n\nRoot domains: ${diversity.domainsFound.join(", ") || "none"}\n\nSearch sources (${sources.length}):\n${context}`,
+    },
+  ];
+
+  let llm = null;
+  let usage = {};
+  const llmStarted = Date.now();
+  try {
+    const out = await streamQwen(
+      messages,
+      { thinking: false, deepThinking: false, max_tokens: 600, temperature: 0.2, agent: "claim_verifier", emit, signal },
+      emit,
+      signal
+    );
+    llm = parseJSON(out.text);
+    usage = out.usage || {};
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    emit("trace", { agent: "claim_verifier", text: `Model failed (${err?.message || err}); using keyword fallback` });
+  }
+  const verifierLatencyMs = Date.now() - llmStarted;
+
+  // Deterministic keyword support per source (also used as fallback).
+  const claimWords = keywords(claim);
+  const keywordSupport = (source) => {
+    if (claimWords.length === 0) return 0;
+    const hay = `${source?.title || ""} ${source?.snippet || ""}`.toLowerCase();
+    return claimWords.filter((w) => hay.includes(w)).length / claimWords.length;
+  };
+
+  const llmEvidence = new Map();
+  if (llm && Array.isArray(llm.evidence)) {
+    for (const e of llm.evidence) {
+      if (e && e.url) llmEvidence.set(String(e.url), e);
+    }
+  }
+
+  const evidence = sources.map((s) => {
+    const score = keywordSupport(s);
+    const heuristicStance = score >= SUPPORT_THRESHOLD ? "supports" : "neutral";
+    const ai = llmEvidence.get(s.url);
+    let stance = heuristicStance;
+    let explanation = heuristicStance === "supports"
+      ? `Snippet matches ${Math.round(score * 100)}% of the key claim terms.`
+      : "Snippet does not clearly support the claim.";
+    if (ai) {
+      const rawStance = String(ai.stance || "").toLowerCase();
+      if (rawStance === "supports" || rawStance === "contradicts" || rawStance === "neutral") stance = rawStance;
+      if (typeof ai.explanation === "string" && ai.explanation.trim()) explanation = ai.explanation.trim().slice(0, 240);
+    }
+    return {
+      title: s.title || s.url,
+      url: s.url,
+      domain: s.domain || rootDomain(s.url),
+      rootDomain: rootDomain(s.domain || s.url),
+      snippet: String(s.snippet || "").slice(0, 320),
+      stance,
+      explanation,
+    };
+  });
+
+  // Verdict: LLM first, keyword fallback when no usable JSON.
+  let verdict;
+  let summary;
+  if (llm && (llm.verdict || llm.summary)) {
+    verdict = normalizeVerdict(llm.verdict || llm.summary);
+    summary = typeof llm.summary === "string" && llm.summary.trim()
+      ? llm.summary.trim().slice(0, 600)
+      : `Verifier verdict: ${verdict}.`;
+  } else {
+    const supportingRoots = new Set(evidence.filter((e) => e.stance === "supports").map((e) => e.rootDomain));
+    verdict = supportingRoots.size >= 2 ? "VERIFIED" : supportingRoots.size === 1 ? "PARTIAL" : "UNVERIFIED";
+    summary = sources.length === 0
+      ? "No search sources were found for this claim."
+      : `${evidence.filter((e) => e.stance === "supports").length} of ${sources.length} source(s) match the claim on key terms across ${supportingRoots.size} root domain(s).`;
+  }
+
+  // Domain diversity guard: a single root domain can never be VERIFIED.
+  let guardWarning = "";
+  if (diversity.singleDomainCluster) {
+    guardWarning = "Single-domain cluster — not independently verified.";
+    if (verdict === "VERIFIED") verdict = "PARTIAL";
+  }
+  if (verdict === "VERIFIED") {
+    const supportRoots = new Set(evidence.filter((e) => e.stance === "supports").map((e) => e.rootDomain));
+    if (supportRoots.size < 2) verdict = supportRoots.size === 1 ? "PARTIAL" : "UNVERIFIED";
+  }
+  if (sources.length === 0) verdict = "UNVERIFIED";
+
+  const publishGuidance = CLAIM_GUIDANCE[verdict];
+  let guidanceReason;
+  if (verdict === "VERIFIED") guidanceReason = "Claim is supported by at least two independent root domains.";
+  else if (verdict === "PARTIAL") guidanceReason = guardWarning || "Only one independent root domain supports the claim, or the evidence is mixed.";
+  else guidanceReason = sources.length === 0 ? "No sources were found to support the claim." : "No source supports the claim, or sources contradict it.";
+
+  const missingSources = [...diversity.missingSources];
+  if (llm && Array.isArray(llm.missingSources)) {
+    for (const h of llm.missingSources) {
+      if (typeof h !== "string" || !h.trim()) continue;
+      const hint = h.trim().slice(0, 140);
+      if (!missingSources.includes(hint) && missingSources.length < 6) missingSources.push(hint);
+    }
+  }
+
+  // Attach images to evidence cards (match by source URL/domain first, then fill remaining).
+  const usedImg = new Set();
+  const evidenceWithImages = evidence.map((e, idx) => {
+    let image = images.find((img) => !usedImg.has(img.url) && (img.source === e.url || String(img.source || "").includes(e.rootDomain)));
+    if (!image && idx < 2) image = images.find((img) => !usedImg.has(img.url));
+    if (image) usedImg.add(image.url);
+    return { ...e, image: image || null };
+  });
+
+  const totalLatencyMs = Date.now() - startedAt;
+  const totalTokens = Number(usage?.total_tokens || 0) || (Number(usage?.prompt_tokens || 0) + Number(usage?.completion_tokens || 0));
+
+  const result = {
+    id: `claim-${Date.now()}`,
+    mode: "claim",
+    claim,
+    question: claim,
+    generatedAt: new Date().toISOString(),
+    model: MODEL,
+    verdict,
+    publishGuidance,
+    guidanceReason,
+    summary,
+    guardWarning,
+    diversity: {
+      score: diversity.score,
+      uniqueRootDomains: diversity.uniqueRootDomains,
+      totalSources: diversity.totalSources,
+      breakdown: diversity.breakdown,
+      domainsFound: diversity.domainsFound,
+      singleDomainCluster: diversity.singleDomainCluster,
+      categories: diversity.categories,
+    },
+    missingSources,
+    evidence: evidenceWithImages,
+    images,
+    metrics: {
+      totalLatencyMs,
+      totalTokens,
+      verifierLatencyMs,
+      sourceDiversityScore: diversity.score,
+      sources: sources.length,
+      images: images.length,
+    },
+  };
+
+  emit("claim_result", result);
+  emit("metrics", {
+    totalLatencyMs,
+    totalTokens,
+    tokensByAgent: { claim_verifier: totalTokens },
+    estimatedCostUsd: 0,
+    perAgentLatencyMs: { claim_verifier: verifierLatencyMs },
+    trustScore: diversity.score,
+    sourceDiversity: diversity.score,
+    echoChamber: diversity.singleDomainCluster,
+    partial: verdict !== "VERIFIED",
+  });
+  emit("trace", {
+    agent: "claim_verifier",
+    text: `Verdict: ${verdict}. Publish guidance: ${publishGuidance}. Diversity: ${diversity.score}/100 across ${diversity.uniqueRootDomains} root domain(s).${guardWarning ? ` ${guardWarning}` : ""}`,
+  });
+  emit("agent_status", { agent: "claim_verifier", status: "done", latencyMs: verifierLatencyMs });
+  emit("done", { final: true, verdict, publishGuidance, trustScore: diversity.score, partial: verdict !== "VERIFIED" });
+}
+
 // ─── Request protection ──────────────────────────────────────
 const MAX_BODY_BYTES = 16 * 1024;
 const RATE_LIMIT_MAX = 20;
@@ -1120,12 +1463,19 @@ export default async (req) => {
   if (action === "synthesize") {
     return makeStream((emit, sig) => handleSynthesize(p, emit, sig), signal);
   }
+  if (action === "claim_check") {
+    return makeStream((emit, sig) => handleClaimCheck(p, emit, sig), signal);
+  }
   return jsonResponse({ error: "Unknown action" }, 400);
 };
 
 export {
   searchWeb,
   computeVerification,
+  computeClaimDiversity,
+  rootDomain,
+  sourceCategory,
+  CLAIM_GUIDANCE,
   verifyClaims,
   buildRecommendations,
   claimSupportScore,
