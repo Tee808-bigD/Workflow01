@@ -516,8 +516,98 @@ function wireNewsRequest(query, count, signal) {
   return rssRequest(`https://www.bing.com/news/search?q=${encodeURIComponent(wireQuery)}&format=rss&count=${Math.max(count, 5)}`, count, signal);
 }
 
+function needsAcademicProviders(query) {
+  return /(health|disease|medical|medicine|drug|vaccine|clinical|study|studies|research|trial|brain|dementia|cancer|coffee|diet|nutrition|exercise|sleep|virus|gene|protein|cell|therapy|treatment|science|scientist|symptom|risk)/i.test(query);
+}
+
+function needsTechProviders(query) {
+  return /(software|code|coding|programming|developer|api|ai|llm|machine learning|tech|startup|security|crypto|python|javascript|typescript|react|node|docker|linux|cloud|database|browser|framework)/i.test(query);
+}
+
+async function pubmedRequest(query, count, signal) {
+  const headers = { "User-Agent": "ResearchSwarm/1.0", Accept: "application/json" };
+  const searchRes = await fetch(
+    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(query)}&retmode=json&retmax=${Math.max(count, 3)}`,
+    { headers, signal }
+  );
+  const status = searchRes.status;
+  if (!searchRes.ok) return { status, results: [], images: [], error: `HTTP ${status}` };
+  const data = await searchRes.json();
+  const ids = data?.esearchresult?.idlist || [];
+  if (!ids.length) return { status, results: [], images: [], error: null };
+  const sumRes = await fetch(
+    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${ids.join(",")}&retmode=json`,
+    { headers, signal }
+  );
+  const sum = sumRes.ok ? await sumRes.json().catch(() => null) : null;
+  const results = [];
+  for (const id of ids) {
+    const rec = sum?.result?.[id];
+    const title = stripHtml(String(rec?.title || `PubMed article ${id}`)).replace(/\.$/, "");
+    const authors = (rec?.authors || []).slice(0, 3).map((a) => a.name).filter(Boolean).join(", ");
+    const snippet = [rec?.fulljournalname || rec?.source, rec?.pubdate, authors].filter(Boolean).join(". ").slice(0, 500);
+    results.push({ title, url: `https://pubmed.ncbi.nlm.nih.gov/${id}/`, snippet, domain: "pubmed.ncbi.nlm.nih.gov" });
+    if (results.length >= count) break;
+  }
+  return { status, results, images: [], error: null };
+}
+
+async function arxivRequest(query, count, signal) {
+  const res = await fetch(
+    `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(query)}&start=0&max_results=${Math.max(count, 3)}`,
+    { headers: { "User-Agent": "ResearchSwarm/1.0", Accept: "application/atom+xml, application/xml, text/xml" }, signal }
+  );
+  const status = res.status;
+  if (!res.ok) return { status, results: [], images: [], error: `HTTP ${status}` };
+  const xml = await res.text();
+  const entries = xml.match(/<entry>[\s\S]*?<\/entry>/gi) || [];
+  const results = [];
+  for (const entry of entries) {
+    const title = stripHtml(decodeXmlEntities((entry.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || "").replace(/\s+/g, " ")).trim();
+    const id = decodeXmlEntities((entry.match(/<id>([\s\S]*?)<\/id>/i) || [])[1] || "").trim();
+    const summary = stripHtml(decodeXmlEntities((entry.match(/<summary>([\s\S]*?)<\/summary>/i) || [])[1] || "").replace(/\s+/g, " ")).slice(0, 500);
+    if (!title || !id.startsWith("http")) continue;
+    results.push({ title, url: id.replace(/^http:\/\//, "https://"), snippet: summary, domain: "arxiv.org" });
+    if (results.length >= count) break;
+  }
+  return { status, results, images: [], error: null };
+}
+
+async function hackerNewsRequest(query, count, signal) {
+  const res = await fetch(
+    `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(query)}&hitsPerPage=${Math.max(count, 3)}`,
+    { headers: { "User-Agent": "ResearchSwarm/1.0", Accept: "application/json" }, signal }
+  );
+  const status = res.status;
+  if (!res.ok) return { status, results: [], images: [], error: `HTTP ${status}` };
+  const data = await res.json();
+  const results = [];
+  for (const hit of data?.hits || []) {
+    const link = hit.url || `https://news.ycombinator.com/item?id=${hit.objectID}`;
+    let domain = "news.ycombinator.com";
+    try { if (hit.url) domain = new URL(hit.url).hostname.replace(/^www\./, ""); } catch {}
+    const title = stripHtml(String(hit.title || hit.story_title || "")).slice(0, 200);
+    const snippet = stripHtml(String(hit.story_text || hit.comment_text || "")).replace(/\s+/g, " ").slice(0, 400) ||
+      (hit.points ? `${hit.points} points on Hacker News` : "");
+    if (!title) continue;
+    results.push({ title, url: link, snippet, domain });
+    if (results.length >= count) break;
+  }
+  return { status, results, images: [], error: null };
+}
+
+const SEARCH_CACHE_TTL_MS = 15 * 60 * 1000;
+const SEARCH_CACHE_MAX = 200;
+const searchCache = new Map();
+
 async function searchWeb(query, { signal = null, emit = null, agent = "unknown", maxLinks = 3, maxImages = 2 } = {}) {
   const q = String(query || "").slice(0, 120);
+  const cacheKey = `${q.toLowerCase()}|${maxLinks}|${maxImages}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() - cached.time < SEARCH_CACHE_TTL_MS) {
+    if (emit) emit("trace", { agent, text: `Search cache hit: "${q.slice(0, 60)}" (${cached.sources.length} sources, ${cached.images.length} images)` });
+    return { sources: cached.sources.map((s) => ({ ...s })), images: cached.images.map((i) => ({ ...i })) };
+  }
   const sources = [];
   const images = [];
   const seenUrls = new Set();
@@ -554,14 +644,27 @@ async function searchWeb(query, { signal = null, emit = null, agent = "unknown",
   // 2. Keyless news + web providers (parallel) to get many independent domains:
   //    Bing News RSS, Google News RSS, wire/outlet search, Yahoo/AOL search, DuckDuckGo HTML.
   if (sources.length < maxLinks) {
-    const outs = await Promise.all([
-      runSearchProvider("bing-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => bingNewsRequest(q, 6, sig)),
-      runSearchProvider("google-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => googleNewsRequest(q, 6, sig)),
-      runSearchProvider("wire-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => wireNewsRequest(q, 6, sig)),
-      runSearchProvider("yahoo-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => yahooNewsRequest(q, 6, sig)),
-      runSearchProvider("duckduckgo", DDG_TIMEOUT_MS, signal, emit, agent, (sig) => duckDuckGoRequest(q, 4, sig)),
-    ]);
-    for (const out of outs) addSources(out.results);
+    const calls = [
+      { name: "bing-news", promise: runSearchProvider("bing-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => bingNewsRequest(q, 6, sig)) },
+      { name: "google-news", promise: runSearchProvider("google-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => googleNewsRequest(q, 6, sig)) },
+      { name: "wire-news", promise: runSearchProvider("wire-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => wireNewsRequest(q, 6, sig)) },
+      { name: "yahoo-news", promise: runSearchProvider("yahoo-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => yahooNewsRequest(q, 6, sig)) },
+      { name: "duckduckgo", promise: runSearchProvider("duckduckgo", DDG_TIMEOUT_MS, signal, emit, agent, (sig) => duckDuckGoRequest(q, 4, sig)) },
+    ];
+    if (needsAcademicProviders(q)) {
+      calls.push({ name: "pubmed", promise: runSearchProvider("pubmed", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => pubmedRequest(q, 4, sig)) });
+      calls.push({ name: "arxiv", promise: runSearchProvider("arxiv", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => arxivRequest(q, 4, sig)) });
+    }
+    if (needsTechProviders(q)) {
+      calls.push({ name: "hackernews", promise: runSearchProvider("hackernews", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => hackerNewsRequest(q, 4, sig)) });
+    }
+    const outs = await Promise.all(calls.map(async (c) => ({ name: c.name, ...(await c.promise) })));
+    const primary = outs.filter((o) => o.name === "pubmed" || o.name === "arxiv");
+    const secondary = outs.filter((o) => o.name !== "pubmed" && o.name !== "arxiv");
+    // Primary studies get priority, but at most 2 per provider so news stays in the mix.
+    for (const out of primary) addSources((out.results || []).slice(0, 2));
+    for (const out of secondary) addSources(out.results);
+    for (const out of primary) addSources((out.results || []).slice(2));
   }
 
   // 3. Wikipedia as a supplemental fallback, not the default source.
@@ -582,7 +685,18 @@ async function searchWeb(query, { signal = null, emit = null, agent = "unknown",
     if (emit) emit("trace", { agent, text: "Search blocked/unconfigured: all providers empty" });
   }
 
-  return { sources: sources.slice(0, maxLinks), images: images.slice(0, maxImages) };
+  const result = { sources: sources.slice(0, maxLinks), images: images.slice(0, maxImages) };
+  if (result.sources.length || result.images.length) {
+    searchCache.set(cacheKey, {
+      time: Date.now(),
+      sources: result.sources.map((s) => ({ ...s })),
+      images: result.images.map((i) => ({ ...i })),
+    });
+    if (searchCache.size > SEARCH_CACHE_MAX) {
+      searchCache.delete(searchCache.keys().next().value);
+    }
+  }
+  return result;
 }
 
 function domainReputation(domain) {
