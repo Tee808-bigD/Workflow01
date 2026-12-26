@@ -105,7 +105,9 @@ The test suite covers the search fallback chain, claim verification, recommendat
 | `src/components/` | DAG view, trace panel, metrics panel |
 | `src/lib/exporters.js` | Report export formats |
 | `netlify/functions/step.mjs` | API function used by the frontend |
+| `server.mjs` | Production Node server for Render: serves `dist/` and `/api/step` |
 | `dev-api.mjs` | Local HTTP wrapper for `step.mjs` |
+| `../../render.yaml` | Render Blueprint for the Node web service |
 | `tests/` | Node test files |
 | `.github/workflows/ci.yml` | Runs tests and build on push and pull request |
 | `DEPLOYMENT.md` | Deployment steps |

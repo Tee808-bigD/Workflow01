@@ -2,6 +2,32 @@
 
 ResearchSwarm deploys as a static Vite site plus one Netlify Function. There is no separate backend server.
 
+## Render (frontend and API in one service)
+
+The included `render.yaml` blueprint deploys one free Node web service. `server.mjs` serves the built frontend from `dist/` and the API at `POST /api/step` on the same URL. No separate frontend or backend service is needed.
+
+1. In Render, open **New → Blueprint** and select the GitHub repository `Tee808-bigD/Workflow01` on branch `main`.
+2. Keep the detected `render.yaml`. It sets the root directory to `Documents/project`, the build command to `npm ci && npm run build`, and the start command to `npm start`.
+3. Enter `NVIDIA_API_KEY` when Render asks for it. The other keys are optional. Leave them empty if you do not use them.
+4. Click **Apply**. Render builds the Vite app, starts `node server.mjs`, and checks `/health`.
+5. Open `https://<service-name>.onrender.com` when the deploy is live. The old Python `main.py` service is not used by the app; delete it to avoid confusion.
+
+Render free instances spin down when idle. The first request after a pause can take about 50 seconds.
+
+Manual service settings (if you create a Web Service instead of a Blueprint):
+
+| Setting | Value |
+|---------|-------|
+| Language / Runtime | Node |
+| Root Directory | `Documents/project` |
+| Build Command | `npm ci && npm run build` |
+| Start Command | `npm start` |
+| Health Check Path | `/health` |
+
+Set `NODE_VERSION=22.12.0`, `NVIDIA_API_KEY`, and optional `NVIDIA_MODEL`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `ACCESS_TOKEN`, `ALLOWED_ORIGINS` in the Render Environment tab.
+
+`npm start` runs the same server locally on port 8888 and loads `.env`.
+
 ## What Gets Deployed
 
 | Item | Path |
