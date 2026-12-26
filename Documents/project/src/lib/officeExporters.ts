@@ -197,6 +197,11 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     { key: "downgradeReasons", width: 40 },
     { key: "quoteMatchScore", width: 16 },
     { key: "independentRoots", width: 16 },
+    { key: "needsHumanReview", width: 18 },
+    { key: "reviewReason", width: 24 },
+    { key: "probeAgreement", width: 16 },
+    { key: "probeRunAFound", width: 14 },
+    { key: "probeRunBFound", width: 14 },
   ];
   s2.addRow([
     "Claim",
@@ -210,8 +215,13 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     "Downgrade Reasons",
     "Quote Match Score",
     "Independent Root Sources",
+    "Needs Human Review",
+    "Review Reason",
+    "Probe Agreement",
+    "Run A Found?",
+    "Run B Found?",
   ]);
-  styleHeaderRow(s2, 11);
+  styleHeaderRow(s2, 16);
   const statusConfidence: Record<string, number> = { VERIFIED: 85, PARTIAL: 55, UNVERIFIED: 25 };
   doc.findings.forEach((f: any) => {
     const top = safeHttpUrl(f.evidence?.[0]?.url || "");
@@ -228,6 +238,11 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
       cleanText(reasons, 300),
       Number(f.quoteMatchScore) || 0,
       Number(f.independentRootSources) || 0,
+      f.needsHumanReview ? "YES" : "NO",
+      cleanText(f.reviewReason || "", 200),
+      cleanText(f.probeAgreement || "", 40),
+      cleanText(f.probeRunAFound || "", 10),
+      cleanText(f.probeRunBFound || "", 10),
     ]);
     paint(r.getCell(2), STATUS_FILL[f.status]);
     paint(r.getCell(3), LEVEL_FILL[f.impact]);
@@ -237,10 +252,12 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     r.getCell(9).alignment = { wrapText: true, vertical: "top" };
     r.getCell(10).numFmt = "0%";
     r.getCell(11).numFmt = "0";
+    r.getCell(13).alignment = { wrapText: true, vertical: "top" };
+    if (f.needsHumanReview) paint(r.getCell(12), { fill: "FFEB9C", font: "9C0006" });
     linkCell(r.getCell(6), top, top ? top.slice(0, 44) : "");
   });
   if (doc.findings.length) {
-    s2.autoFilter = { from: "A1", to: `K${doc.findings.length + 1}` };
+    s2.autoFilter = { from: "A1", to: `P${doc.findings.length + 1}` };
   }
 
   // 3. Evidence & Sources
@@ -957,6 +974,84 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
           })
         );
       }
+    });
+  }
+
+  // Appendix D: Human Review Queue (probe disagreement and probe explanations)
+  const reviewQueue = wordGrounding.filter((g) => g.needsHumanReview || g.probeAudit);
+  if (reviewQueue.length) {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        spacing: { before: 240 },
+        children: [new TextRun({ text: "Appendix D — Human Review Queue", color: BRAND.navy })],
+      })
+    );
+    reviewQueue.forEach((g) => {
+      children.push(
+        new Paragraph({
+          spacing: { before: 120, after: 40 },
+          children: [
+            new TextRun({ text: `${g.claimId} [${g.verification || "UNVERIFIED"}] `, bold: true, size: 19 }),
+            new TextRun({ text: cleanText(g.claimText, 300), size: 19 }),
+            ...(g.needsHumanReview
+              ? [new TextRun({ text: `  NEEDS HUMAN REVIEW (${cleanText(g.reviewReason || "PROBE_DISAGREEMENT", 80)})`, bold: true, size: 18, color: "9C0006" })]
+              : []),
+          ],
+        })
+      );
+      const probeAudit = g.probeAudit || null;
+      const runs = Array.isArray(probeAudit?.runs) ? probeAudit.runs : [];
+      if (probeAudit) {
+        children.push(
+          new Paragraph({
+            bullet: { level: 0 },
+            spacing: { after: 20 },
+            children: [
+              new TextRun({
+                text: `Probe agreement: ${probeAudit.agreed ? "AGREED" : "DISAGREED"} (${probeAudit.agreementScope || "same-model"})`,
+                bold: true,
+                size: 18,
+                color: probeAudit.agreed ? "166534" : "9C0006",
+              }),
+            ],
+          })
+        );
+      }
+      runs.forEach((run: any, idx: number) => {
+        const label = idx === 0 ? "Run A" : "Run B";
+        children.push(
+          new Paragraph({
+            bullet: { level: 0 },
+            spacing: { before: 40, after: 10 },
+            children: [
+              new TextRun({
+                text: `${label} (${cleanText(run.model || "unknown model", 80)}) — found counterexample: ${run.foundCounterexample ? "YES" : "NO"}${run.counterexampleCategory ? ` — category: ${cleanText(run.counterexampleCategory, 40)}` : ""}`,
+                bold: true,
+                size: 18,
+              }),
+            ],
+          })
+        );
+        if (run.counterexampleWorld) {
+          children.push(
+            new Paragraph({
+              bullet: { level: 1 },
+              spacing: { after: 10 },
+              children: [new TextRun({ text: `Counterexample world: ${cleanText(run.counterexampleWorld, 800)}`, size: 17 })],
+            })
+          );
+        }
+        if (run.whyConclusionFails) {
+          children.push(
+            new Paragraph({
+              bullet: { level: 1 },
+              spacing: { after: 10 },
+              children: [new TextRun({ text: `Why the conclusion fails: ${cleanText(run.whyConclusionFails, 800)}`, size: 17 })],
+            })
+          );
+        }
+      });
     });
   }
 

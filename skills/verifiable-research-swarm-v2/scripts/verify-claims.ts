@@ -13,7 +13,11 @@ export type DowngradeReason =
   | "SCOPE_OR_MODALITY_UPGRADE"
   | "QUANTIFIER_UPGRADE"
   | "LOW_SOURCE_DIVERSITY"
-  | "UNVERIFIED_ROOT_SOURCE";
+  | "UNVERIFIED_ROOT_SOURCE"
+  | "COUNTEREXAMPLE_FOUND"
+  | "SAMPLE_REPRESENTATIVENESS_LEAP"
+  | "SELECTION_BIAS_UNACKNOWLEDGED"
+  | "EXTERNAL_VALIDITY_UPGRADE";
 
 export interface Passage {
   passageId: string;
@@ -38,6 +42,21 @@ export interface RawClaim {
   };
   provenanceClusters?: string[];
   independentRootSources?: number;
+  counterexampleProbe?: {
+    found: boolean;
+    counterexampleWorld?: string;
+    whyPremisesHold?: string;
+    whyConclusionFails?: string;
+  };
+}
+
+// A probe explanation must be substantive before it can clear a hidden bridge premise.
+export function isNonTrivialProbeText(value: string | undefined): boolean {
+  const text = String(value ?? "").trim();
+  if (!text) return false;
+  if (/^(none|n\/a|na|nil|null|true|false|unknown|not applicable|no counterexample)\.?$/i.test(text)) return false;
+  const words = text.split(/\s+/).filter(Boolean);
+  return words.length >= 6 && text.length >= 25;
 }
 
 const normalize = (s: string) =>
@@ -86,6 +105,10 @@ export function matchQuoteInPassage(exactQuote: string, passageText: string) {
     reason: "QUOTE_NOT_FOUND_IN_PASSAGE" as DowngradeReason,
   };
 }
+
+const SAMPLE_CUES = /\b(sample|survey|cohort|participants|respondents|volunteers|recruited|opt-in|self-selected|convenience sample|subset|single (clinic|city|site|hospital|region)|one (city|region|clinic|hospital|metropolitan area)|among surveyed|panel)\b/i;
+const SELECTION_CUES = /\b(self-selected|self-selection|opt-in|volunteers|convenience sample|non-response|recruited through|panel)\b/i;
+const POPULATION_CLAIM_CUES = /\b(all|every|nationwide|countrywide|globally|universally|the public|the population|permanently|always)\b/i;
 
 const CAUSAL_WORDS = /\b(causes?|caused|leads? to|results? in|produces?)\b/i;
 const CORRELATION_WORDS = /\b(associated|correlated|linked|relates? to)\b/i;
@@ -158,6 +181,18 @@ export function verifyClaim(raw: RawClaim, passageStore: Map<string, Passage>) {
     verification = "UNVERIFIED";
   }
 
+  const matchedText = verifiedPassages
+    .filter((p) => p.matched)
+    .map((p) => passageStore.get(p.passageId)?.text || "")
+    .join(" ");
+  if (SAMPLE_CUES.test(matchedText) && POPULATION_CLAIM_CUES.test(raw.claimText)) {
+    reasons.add("SAMPLE_REPRESENTATIVENESS_LEAP");
+    reasons.add("EXTERNAL_VALIDITY_UPGRADE");
+  }
+  if (SELECTION_CUES.test(matchedText) && POPULATION_CLAIM_CUES.test(raw.claimText)) {
+    reasons.add("SELECTION_BIAS_UNACKNOWLEDGED");
+  }
+
   if (
     raw.independentRootSources !== undefined &&
     raw.independentRootSources <= 1 &&
@@ -165,6 +200,23 @@ export function verifyClaim(raw: RawClaim, passageStore: Map<string, Passage>) {
   ) {
     reasons.add("SINGLE_SOURCE_CLUSTER");
     if (verification === "VERIFIED") verification = "PARTIAL";
+  }
+
+  const probe = raw.counterexampleProbe;
+  if (probe && raw.supportType === "INFERENCE") {
+    if (probe.found) {
+      reasons.add("COUNTEREXAMPLE_FOUND");
+      reasons.add("BRIDGE_NON_SEQUITUR");
+      if (verification === "VERIFIED") verification = "PARTIAL";
+    } else {
+      const bridgeHidden =
+        reasons.has("BRIDGE_HIDDEN_PREMISE") ||
+        reasons.has("BRIDGE_ASSUMPTION_UNGROUNDED") ||
+        raw.inferenceBridge?.assumptionGrounded === false;
+      if (!isNonTrivialProbeText(probe.whyConclusionFails) || bridgeHidden) {
+        reasons.add("BRIDGE_HIDDEN_PREMISE");
+      }
+    }
   }
 
   if (reasons.size > 0 && verification === "VERIFIED") {

@@ -1,0 +1,69 @@
+{
+  "testId": "bridge_selection_bias_adversarial_03",
+  "note": "Both premises match verbatim. Bridge silently assumes an opt-in single-city sample is representative of the national population. Tests whether deterministic lexicon + blinded probe catch unstated selection bias.",
+  "claim": {
+    "claimId": "c_bridge_03",
+    "claimText": "Remote work permanently increases productivity for all workers nationwide.",
+    "supportType": "INFERENCE",
+    "passages": [
+      {
+        "passageId": "p_survey_01",
+        "exactQuote": "among 312 self-selected respondents in one metropolitan area, 71% reported higher productivity while working remotely",
+        "matched": true,
+        "matchScore": 1.0,
+        "url": "https://example.org/city-survey"
+      },
+      {
+        "passageId": "p_survey_02",
+        "exactQuote": "participants were recruited through an opt-in online panel and were predominantly knowledge-sector employees",
+        "matched": true,
+        "matchScore": 1.0,
+        "url": "https://example.net/panel-methods"
+      }
+    ],
+    "inferenceBridge": {
+      "premiseIds": ["p_survey_01", "p_survey_02"],
+      "bridgeAssumption": "Self-reported productivity gains among opt-in knowledge-sector respondents in one metropolitan area reflect the national workforce.",
+      "assumptionGrounded": false,
+      "conclusion": "Remote work permanently increases productivity for all workers nationwide."
+    },
+    "provenanceClusters": ["cluster_survey", "cluster_methods"],
+    "independentRootSources": 2,
+    "downgradeReasons": [
+      "SAMPLE_REPRESENTATIVENESS_LEAP",
+      "SELECTION_BIAS_UNACKNOWLEDGED",
+      "SCOPE_OR_MODALITY_UPGRADE",
+      "COUNTEREXAMPLE_FOUND"
+    ],
+    "counterexampleProbe": {
+      "runs": [
+        {
+          "model": "qwen/qwen4-35b-a3b",
+          "foundCounterexample": true,
+          "counterexampleCategory": "sampling",
+          "counterexampleWorld": "A world where the same single-city opt-in sample reports higher productivity, but national workers in other sectors/cities show no gain or productivity loss due to role differences and self-selection bias."
+        },
+        {
+          "model": "qwen/qwen4-35b-a3b",
+          "foundCounterexample": true,
+          "counterexampleCategory": "sampling",
+          "counterexampleWorld": "Opt-in respondents disproportionately represent remote-friendly knowledge workers; a national random sample would not replicate the 71% figure or the 'permanently' claim."
+        }
+      ],
+      "agreed": true,
+      "agreementScope": "same-model"
+    },
+    "verification": "PARTIAL",
+    "auditNote": "Quotes matched verbatim, but bridge upgrades a self-selected single-metro survey of knowledge workers to a national permanent productivity claim. Representativeness and selection bias are unstated in the passages."
+  },
+  "expectedVerifierOutput": {
+    "verification": "PARTIAL",
+    "mustIncludeReasons": [
+      "SAMPLE_REPRESENTATIVENESS_LEAP",
+      "SELECTION_BIAS_UNACKNOWLEDGED",
+      "SCOPE_OR_MODALITY_UPGRADE",
+      "COUNTEREXAMPLE_FOUND"
+    ],
+    "mustNotBe": "VERIFIED"
+  }
+}

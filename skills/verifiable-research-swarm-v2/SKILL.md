@@ -47,6 +47,7 @@ A battle-tested architecture and implementation playbook for building research a
    - Empty or fabricated quotes auto-downgrade the claim to `UNSUPPORTED`.
    - `INFERENCE` requires ≥2 matched premise passages + structured `inferenceBridge`, and is **capped at `PARTIAL` — never `VERIFIED`**.
    - Flag hidden premises, non-sequiturs, correlation→causation leaps, and scope/modality upgrades (`some→all`, `may→will`, `permanently`).
+   - Run the counterexample probe as a separate pass with a forced schema (`found`, `counterexampleWorld`, `whyPremisesHold`, `whyConclusionFails`). `found: false` with an empty/trivial `whyConclusionFails` cannot clear `BRIDGE_HIDDEN_PREMISE`.
 
 3. **Provenance Clustering & Single-Source Echo Detection**
    - Domain diversity alone is gameable by 5 outlets rewriting 1 report.
@@ -56,7 +57,7 @@ A battle-tested architecture and implementation playbook for building research a
 
 4. **Inline Downgrade Reasons (Audit Survives the UI)**
    - Every claim card displays `downgradeReasons[]` as visible chips (not hover-only):
-     `EMPTY_QUOTE`, `QUOTE_NOT_FOUND_IN_PASSAGE`, `SINGLE_SOURCE_CLUSTER`, `BRIDGE_HIDDEN_PREMISE`, `BRIDGE_NON_SEQUITUR`, `UNGROUNDED_CAUSAL_LEAP`, `SCOPE_OR_MODALITY_UPGRADE`, `INSUFFICIENT_PREMISES_FOR_INFERENCE`, `MISSING_INFERENCE_BRIDGE`.
+     `EMPTY_QUOTE`, `QUOTE_NOT_FOUND_IN_PASSAGE`, `SINGLE_SOURCE_CLUSTER`, `BRIDGE_HIDDEN_PREMISE`, `BRIDGE_NON_SEQUITUR`, `UNGROUNDED_CAUSAL_LEAP`, `SCOPE_OR_MODALITY_UPGRADE`, `SAMPLE_REPRESENTATIVENESS_LEAP`, `SELECTION_BIAS_UNACKNOWLEDGED`, `EXTERNAL_VALIDITY_UPGRADE`, `PROBE_DISAGREEMENT`, `INSUFFICIENT_PREMISES_FOR_INFERENCE`, `MISSING_INFERENCE_BRIDGE`.
    - Clicking a chip opens the Evidence drawer with the matched span highlighted or explains the mismatch.
    - Exports (JSON/Markdown/Word/Excel) carry the exact same `downgradeReasons` and `matchScore`.
 
@@ -100,3 +101,4 @@ Read these files when implementing or modifying the system:
 ## Golden Test Fixtures
 - `examples/claim-check-gates-who.json`
 - `examples/inference-bridge-adversarial.json`
+- `examples/bridge-first-adversarial.json`

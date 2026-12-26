@@ -227,6 +227,8 @@ export default function FindingsPanel({
   const [highlightUrls, setHighlightUrls] = useState({});
   const [selectedClaimId, setSelectedClaimId] = useState(null);
   const [expandedBridges, setExpandedBridges] = useState({});
+  const [expandedProbes, setExpandedProbes] = useState({});
+  const [reviewOnly, setReviewOnly] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewTab, setPreviewTab] = useState("doc");
   const [officeBusy, setOfficeBusy] = useState(null);
@@ -356,6 +358,18 @@ export default function FindingsPanel({
     if (researchDocument?.groundedClaims?.length) return researchDocument.groundedClaims;
     return groundedClaims || [];
   }, [researchDocument, groundedClaims]);
+  const isProbeDisagreement = (cl) =>
+    cl?.probeAudit?.agreed === false ||
+    cl?.reviewReason === "PROBE_DISAGREEMENT" ||
+    (Array.isArray(cl?.downgradeReasons) && cl.downgradeReasons.includes("PROBE_DISAGREEMENT"));
+  const needsReviewCount = useMemo(
+    () => (groundedClaimList || []).filter((cl) => isProbeDisagreement(cl)).length,
+    [groundedClaimList]
+  );
+  const reviewFilteredClaims = useMemo(
+    () => (reviewOnly ? (groundedClaimList || []).filter((cl) => isProbeDisagreement(cl)) : groundedClaimList || []),
+    [groundedClaimList, reviewOnly]
+  );
   const passageStore = useMemo(() => {
     if (researchDocument?.passages?.length) return researchDocument.passages;
     return passages || [];
@@ -420,6 +434,10 @@ export default function FindingsPanel({
 
   const toggleBridge = (claimId) => {
     setExpandedBridges((prev) => ({ ...prev, [claimId]: !prev[claimId] }));
+  };
+
+  const toggleProbe = (claimId) => {
+    setExpandedProbes((prev) => ({ ...prev, [claimId]: !prev[claimId] }));
   };
 
   const renderPassageText = (text, url) => {
@@ -1188,10 +1206,39 @@ export default function FindingsPanel({
           >
             <span style={{ fontSize: 10, color: "#00d4ff", letterSpacing: "0.1em" }}>
               CLAIM CHECK · GROUNDED CLAIMS ({groundedClaimList.length})
+              {needsReviewCount > 0 && (
+                <span style={{ color: "#fbbf24", marginLeft: 8 }}>
+                  Needs human review: {needsReviewCount}
+                </span>
+              )}
             </span>
-            <span style={{ fontSize: 9, color: "#64748b" }}>
-              Click a claim or passage chip to highlight its exact passage quote
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setReviewOnly((v) => !v);
+                }}
+                aria-pressed={reviewOnly}
+                title="Show only claims that need human review"
+                style={{
+                  fontFamily: MONO,
+                  fontSize: 8,
+                  fontWeight: 700,
+                  letterSpacing: "0.05em",
+                  cursor: "pointer",
+                  padding: "3px 8px",
+                  borderRadius: 999,
+                  color: reviewOnly ? "#0a0a15" : "#fbbf24",
+                  background: reviewOnly ? "#fbbf24" : "rgba(251,191,36,0.1)",
+                  border: "1px solid rgba(251,191,36,0.45)",
+                }}
+              >
+                {reviewOnly ? "SHOW ALL CLAIMS" : `SHOW NEEDS REVIEW (${needsReviewCount})`}
+              </button>
+              <span style={{ fontSize: 9, color: "#64748b" }}>
+                Click a claim or passage chip to highlight its exact passage quote
+              </span>
+            </div>
           </div>
           {/* Aggregate audit counts + reason breakdown */}
           <div
@@ -1231,8 +1278,13 @@ export default function FindingsPanel({
               </span>
             ))}
           </div>
+          {reviewOnly && reviewFilteredClaims.length === 0 && (
+            <div style={{ fontSize: 10, color: "#64748b", marginBottom: 8 }}>
+              No claims need human review.
+            </div>
+          )}
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {groundedClaimList.map((cl) => {
+            {reviewFilteredClaims.map((cl) => {
               const sb = supportBadgeOf(cl.supportType);
               const reasonsCodes = Array.isArray(cl.downgradeReasons) ? cl.downgradeReasons : [];
               const isInference = cl.supportType === "INFERENCE" || cl.requestedSupportType === "INFERENCE";
@@ -1243,6 +1295,9 @@ export default function FindingsPanel({
               const premiseN = Number(cl.validPremiseCount ?? (cl.passages || []).filter((p) => p.matched).length ?? 0);
               const sbLabel = cl.supportType === "INFERENCE" ? `INFERENCE (${premiseN} premises)` : sb.label;
               const bridgeOpen = !!expandedBridges[cl.claimId];
+              const probeOpen = !!expandedProbes[cl.claimId];
+              const probeDisagrees = isProbeDisagreement(cl);
+              const probeRuns = Array.isArray(cl.probeAudit?.runs) ? cl.probeAudit.runs : [];
               const bridgeObj = cl.inferenceBridge && typeof cl.inferenceBridge === "object" ? cl.inferenceBridge : null;
               const bridgePremiseIds = bridgeObj && Array.isArray(bridgeObj.premiseIds) ? bridgeObj.premiseIds : [];
               return (
@@ -1300,6 +1355,88 @@ export default function FindingsPanel({
                       {cl.independentRootSources != null ? ` · ${Number(cl.independentRootSources)} indep root(s)` : ""}
                     </span>
                   </div>
+                  {/* Probe disagreement chip + expandable Probe Audit */}
+                  {probeDisagrees && (
+                    <div style={{ marginBottom: 5 }}>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleProbe(cl.claimId);
+                        }}
+                        aria-expanded={probeOpen}
+                        title="Show both counterexample probe runs"
+                        style={{
+                          fontFamily: MONO,
+                          fontSize: 8,
+                          fontWeight: 700,
+                          letterSpacing: "0.04em",
+                          padding: "3px 8px",
+                          borderRadius: 999,
+                          cursor: "pointer",
+                          color: "#fbbf24",
+                          background: "rgba(251,191,36,0.12)",
+                          border: "1px solid rgba(251,191,36,0.55)",
+                        }}
+                      >
+                        ⚠️ Probe disagreed (2 runs) — human review recommended
+                      </button>
+                      {probeOpen && (
+                        <div
+                          style={{
+                            marginTop: 5,
+                            padding: "8px 10px",
+                            borderRadius: 6,
+                            border: "1px solid rgba(251,191,36,0.4)",
+                            background: "rgba(251,191,36,0.06)",
+                          }}
+                        >
+                          <div style={{ fontFamily: MONO, fontSize: 8, color: "#fbbf24", letterSpacing: "0.06em", marginBottom: 6 }}>
+                            PROBE AUDIT · {cl.probeAudit?.agreed ? "AGREED" : "DISAGREED"} ({cl.probeAudit?.agreementScope || "same-model"})
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+                            {probeRuns.length === 0 && (
+                              <div style={{ fontSize: 9, color: "#64748b" }}>No probe runs recorded.</div>
+                            )}
+                            {probeRuns.map((run, ri) => (
+                              <div
+                                key={`${cl.claimId}-probe-${ri}`}
+                                style={{
+                                  border: "1px solid rgba(148,163,184,0.3)",
+                                  borderRadius: 6,
+                                  padding: "7px 8px",
+                                  background: "rgba(6,11,22,0.55)",
+                                }}
+                              >
+                                <div style={{ fontFamily: MONO, fontSize: 8, color: "#cbd5e1", fontWeight: 700, marginBottom: 4 }}>
+                                  {ri === 0 ? "RUN A" : "RUN B"} · {run.model || "unknown model"}
+                                </div>
+                                <div style={{ fontFamily: MONO, fontSize: 8, color: run.foundCounterexample ? "#ff6b8b" : "#34d399", marginBottom: 4 }}>
+                                  Found counterexample: {run.foundCounterexample ? "YES" : "NO"}
+                                </div>
+                                {run.counterexampleCategory && (
+                                  <div style={{ fontFamily: MONO, fontSize: 8, color: "#94a3b8", marginBottom: 4 }}>
+                                    Category: {run.counterexampleCategory}
+                                  </div>
+                                )}
+                                {run.counterexampleWorld && (
+                                  <div style={{ fontSize: 9, color: "#cbd5e1", lineHeight: 1.5, marginBottom: 4 }}>
+                                    <span style={{ color: "#94a3b8" }}>World: </span>
+                                    {run.counterexampleWorld}
+                                  </div>
+                                )}
+                                {run.whyConclusionFails && (
+                                  <div style={{ fontSize: 9, color: "#cbd5e1", lineHeight: 1.5 }}>
+                                    <span style={{ color: "#94a3b8" }}>Why conclusion fails: </span>
+                                    {run.whyConclusionFails}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {/* Inline downgrade-reason chips (visible, not hover-only) */}
                   {reasonsCodes.length > 0 && (
                     <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 5 }}>

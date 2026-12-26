@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import handler from "../netlify/functions/step.mjs";
 
 const realFetch = globalThis.fetch;
+let activeController = null;
+let activeTimer = null;
 
 function sseResponse(content, usage) {
   const enc = new TextEncoder();
@@ -25,7 +27,8 @@ function jsonResponse(data, status = 200) {
 }
 
 function installMock() {
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, opts = {}) => {
+    if (opts?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const u = String(url);
     if (u.startsWith("https://integrate.api.nvidia.com/")) {
       return sseResponse(
@@ -76,11 +79,12 @@ async function readEvents(res) {
   return events;
 }
 
-async function callStep(action, payload) {
+async function callStep(action, payload, signal) {
   const req = new Request("http://localhost/api/step", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-nf-client-connection-ip": "10.9.9.9" },
     body: JSON.stringify({ action, payload }),
+    signal,
   });
   const res = await handler(req);
   assert.equal(res.status, 200);
@@ -88,15 +92,28 @@ async function callStep(action, payload) {
 }
 
 afterEach(() => {
+  if (activeTimer) {
+    clearTimeout(activeTimer);
+    activeTimer = null;
+  }
+  if (activeController && !activeController.aborted) activeController.abort();
+  activeController = null;
   globalThis.fetch = realFetch;
   delete process.env.TAVILY_API_KEY;
   delete process.env.BRAVE_API_KEY;
 });
 
-test("full plan → research → synthesize flow reports real tokens, latency and recommendations", async () => {
+test("full plan → research → synthesize flow reports real tokens, latency and recommendations", { timeout: 15000 }, async () => {
   installMock();
+  const controller = new AbortController();
+  activeController = controller;
+  activeTimer = setTimeout(
+    () => controller.abort(new DOMException("run-flow test timed out", "TimeoutError")),
+    12000
+  );
 
-  const planEvents = await callStep("plan", { question: "Is the climate warming?" });
+  try {
+  const planEvents = await callStep("plan", { question: "Is the climate warming?" }, controller.signal);
   const plannerSubtasksEvent = planEvents.find((e) => e.event === "planner_subtasks");
   assert.ok(plannerSubtasksEvent);
   assert.equal(plannerSubtasksEvent.payload.subtasks.length, 3);
@@ -109,7 +126,7 @@ test("full plan → research → synthesize flow reports real tokens, latency an
     question: "Is the climate warming?",
     subtask,
     angles: subtask.angles,
-  });
+  }, controller.signal);
   const researchResult = researchEvents.find((e) => e.event === "research_result");
   assert.ok(researchResult);
   assert.ok(researchResult.payload.sources.length >= 1);
@@ -125,7 +142,7 @@ test("full plan → research → synthesize flow reports real tokens, latency an
     start,
     plannerUsage: { prompt_tokens: 80, completion_tokens: 40, total_tokens: 120 },
     plannerLatencyMs: 500,
-  });
+  }, controller.signal);
 
   const verification = synthEvents.find((e) => e.event === "verification");
   assert.ok(verification);
@@ -153,4 +170,12 @@ test("full plan → research → synthesize flow reports real tokens, latency an
 
   const finalDone = synthEvents.find((e) => e.event === "done");
   assert.equal(finalDone.payload.final, true);
+  } finally {
+    if (activeTimer) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+    if (!controller.aborted) controller.abort();
+    activeController = null;
+  }
 });

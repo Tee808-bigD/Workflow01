@@ -50,6 +50,11 @@ const FindingSchema = z.object({
   downgradeReasons: strArr,
   quoteMatchScore: z.coerce.number().catch(0),
   independentRootSources: z.coerce.number().catch(0),
+  needsHumanReview: z.coerce.boolean().catch(false),
+  reviewReason: str.default(""),
+  probeAgreement: str.default(""),
+  probeRunAFound: str.default(""),
+  probeRunBFound: str.default(""),
   evidence: z.array(EvidenceSchema).catch([]),
   images: z.array(ImageSchema).catch([]).optional(),
 });
@@ -95,6 +100,15 @@ const GroundingRowSchema = z.object({
   verifierStatus: str.default(""),
   matchScore: z.coerce.number().catch(0),
   flag: str.default(""),
+  needsHumanReview: z.coerce.boolean().catch(false),
+  reviewReason: str.default(""),
+  probeAudit: z.any().optional(),
+  probeAgreement: str.default(""),
+  probeAgreementScope: str.default(""),
+  probeRunAModel: str.default(""),
+  probeRunAFound: str.default(""),
+  probeRunBModel: str.default(""),
+  probeRunBFound: str.default(""),
 });
 
 const SourceSchema = z.object({
@@ -559,6 +573,23 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
     const gIndependentRoots = gClaims.length
       ? Math.max(...gClaims.map((c) => Number(c.independentRootSources) || 0))
       : 0;
+    const gProbeClaims = gClaims.filter((c) => c && c.probeAudit);
+    const gNeedsHumanReview = gClaims.some((c) => Boolean(c && c.needsHumanReview));
+    const gReviewReasons = [
+      ...new Set(gClaims.map((c) => String(c?.reviewReason || "")).filter(Boolean)),
+    ];
+    const gProbeAgreement = gProbeClaims.length
+      ? gProbeClaims.some((c) => c.probeAudit?.agreed === false) || gNeedsHumanReview
+        ? "DISAGREED"
+        : "AGREED"
+      : "";
+    const runFound = (index) => {
+      const runs = gProbeClaims
+        .map((c) => c.probeAudit?.runs?.[index])
+        .filter(Boolean);
+      if (!runs.length) return "";
+      return runs.some((r) => r.foundCounterexample) ? "YES" : "NO";
+    };
     return {
       id: `F${i + 1}`,
       claim: String(f.heading || `Finding ${i + 1}`).slice(0, 200),
@@ -569,6 +600,11 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
       downgradeReasons: gReasons,
       quoteMatchScore: gMatchScore,
       independentRootSources: gIndependentRoots,
+      needsHumanReview: gNeedsHumanReview,
+      reviewReason: gReviewReasons.join(", "),
+      probeAgreement: gProbeAgreement,
+      probeRunAFound: runFound(0),
+      probeRunBFound: runFound(1),
       evidence,
       images,
     };

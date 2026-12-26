@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   buildPassageStore,
   verifyGroundedClaims,
   claimGroundingRows,
   analyzeSourceLineage,
 } from "../netlify/functions/step.mjs";
+import { applyCounterexampleProbe } from "../src/lib/grounding.js";
 
 const SOURCES = [
   {
@@ -613,6 +615,98 @@ test("bridge non-sequitur and causal leap are flagged when passages only show co
   assert.ok(c.downgradeReasons.includes("BRIDGE_NON_SEQUITUR"));
 });
 
+test("adversarial bridge-first counterexample probe: verbatim quotes do not save non-sequitur", () => {
+  const passages = buildPassageStore([
+    {
+      title: "Mouse trial",
+      url: "https://example.org/trial-2023",
+      domain: "example.org",
+      snippet: "compound X reduced biomarker Y by 22% in a 2023 mouse model",
+    },
+    {
+      title: "Human cohort study",
+      url: "https://example.net/cohort-study",
+      domain: "example.net",
+      snippet: "biomarker Y is statistically associated with fatigue in human cohorts",
+    },
+  ]);
+  const lineage = analyzeSourceLineage([
+    { title: "Mouse trial", url: "https://example.org/trial-2023", domain: "example.org", snippet: "compound X reduced biomarker Y by 22% in a 2023 mouse model" },
+    { title: "Human cohort study", url: "https://example.net/cohort-study", domain: "example.net", snippet: "biomarker Y is statistically associated with fatigue in human cohorts" },
+  ]);
+  const { claims } = verifyGroundedClaims({
+    passages,
+    lineage,
+    claims: [
+      {
+        claimId: "c_bridge_01",
+        claimText: "Compound X permanently cures human chronic fatigue.",
+        supportType: "INFERENCE",
+        passages: [
+          { passageId: "P1", exactQuote: "compound X reduced biomarker Y by 22% in a 2023 mouse model" },
+          { passageId: "P2", exactQuote: "biomarker Y is statistically associated with fatigue in human cohorts" },
+        ],
+        inferenceBridge: {
+          premiseIds: ["P1", "P2"],
+          bridgeAssumption:
+            "A 22% reduction of biomarker Y in mice transfers directly to humans, association with fatigue implies causation, and biomarker reduction permanently eliminates chronic fatigue.",
+          assumptionGrounded: false,
+          conclusion: "Compound X permanently cures human chronic fatigue.",
+        },
+        counterexampleProbe: {
+          found: true,
+          description:
+            "World where the mouse trial reduced Y by 22% and human cohorts show Y associated with fatigue, but X has zero effect on human fatigue because mouse metabolism differs and fatigue is multifactorial.",
+        },
+      },
+    ],
+  });
+  const c = claims[0];
+  assert.equal(c.supportType, "INFERENCE");
+  assert.equal(c.verification, "PARTIAL");
+  assert.notEqual(c.verification, "VERIFIED");
+  for (const reason of [
+    "BRIDGE_HIDDEN_PREMISE",
+    "UNGROUNDED_CAUSAL_LEAP",
+    "SCOPE_OR_MODALITY_UPGRADE",
+    "COUNTEREXAMPLE_FOUND",
+    "BRIDGE_NON_SEQUITUR",
+  ]) {
+    assert.ok(c.downgradeReasons.includes(reason), `missing ${reason}`);
+  }
+});
+
+test("counterexample probe found=false with no substantive explanation keeps BRIDGE_HIDDEN_PREMISE", () => {
+  const passages = buildPassageStore([
+    { title: "Mouse trial", url: "https://example.org/trial-2023", domain: "example.org", snippet: "compound X reduced biomarker Y by 22% in a 2023 mouse model" },
+    { title: "Human cohort study", url: "https://example.net/cohort-study", domain: "example.net", snippet: "biomarker Y is statistically associated with fatigue in human cohorts" },
+  ]);
+  const { claims } = verifyGroundedClaims({
+    passages,
+    claims: [
+      {
+        claimId: "c_bridge_02",
+        claimText: "Compound X permanently cures human chronic fatigue.",
+        supportType: "INFERENCE",
+        passages: [
+          { passageId: "P1", exactQuote: "compound X reduced biomarker Y by 22% in a 2023 mouse model" },
+          { passageId: "P2", exactQuote: "biomarker Y is statistically associated with fatigue in human cohorts" },
+        ],
+        inferenceBridge: {
+          premiseIds: ["P1", "P2"],
+          bridgeAssumption: "A 22% reduction of biomarker Y in mice transfers directly to humans and permanently eliminates chronic fatigue.",
+          assumptionGrounded: false,
+          conclusion: "Compound X permanently cures human chronic fatigue.",
+        },
+        counterexampleProbe: { found: false, whyPremisesHold: "quotes match", whyConclusionFails: "none" },
+      },
+    ],
+  });
+  const c = claims[0];
+  assert.equal(c.verification, "PARTIAL");
+  assert.ok(c.downgradeReasons.includes("BRIDGE_HIDDEN_PREMISE"));
+});
+
 test("quantifier upgrade is flagged (2 of 5 studies -> studies prove)", () => {
   const passages = buildPassageStore([
     {
@@ -636,4 +730,95 @@ test("quantifier upgrade is flagged (2 of 5 studies -> studies prove)", () => {
   const c = claims[0];
   assert.equal(c.supportType, "DIRECT");
   assert.ok(c.downgradeReasons.includes("QUANTIFIER_UPGRADE"));
+});
+
+test("golden: probe disagreement (run A finds counterexample, run B does not) caps at PARTIAL and needs human review", () => {
+  const passages = buildPassageStore([
+    { title: "Mouse trial", url: "https://example.org/trial-2023", domain: "example.org", snippet: "compound X reduced biomarker Y by 22% in a 2023 mouse model" },
+    { title: "Human cohort study", url: "https://example.net/cohort-study", domain: "example.net", snippet: "biomarker Y is statistically associated with fatigue in human cohorts" },
+  ]);
+  const { claims } = verifyGroundedClaims({
+    passages,
+    claims: [
+      {
+        claimId: "c_probe_disagree_01",
+        claimText: "Compound X permanently cures human chronic fatigue.",
+        supportType: "INFERENCE",
+        passages: [
+          { passageId: "P1", exactQuote: "compound X reduced biomarker Y by 22% in a 2023 mouse model" },
+          { passageId: "P2", exactQuote: "biomarker Y is statistically associated with fatigue in human cohorts" },
+        ],
+        inferenceBridge: {
+          premiseIds: ["P1", "P2"],
+          bridgeAssumption: "A 22% reduction of biomarker Y in mice transfers directly to humans and permanently eliminates chronic fatigue.",
+          assumptionGrounded: true,
+          conclusion: "Compound X permanently cures human chronic fatigue.",
+        },
+        probeAudit: {
+          runs: [
+            {
+              model: "probe-model-a",
+              foundCounterexample: true,
+              counterexampleWorld: "A world where compound X lowers mouse biomarker Y, yet human fatigue stays unchanged.",
+              whyConclusionFails: "The claim of a permanent human cure fails because mouse biomarker results do not transfer to human fatigue.",
+            },
+            {
+              model: "probe-model-b",
+              foundCounterexample: false,
+              counterexampleWorld: "",
+              whyConclusionFails: "The conclusion follows because the cited passages show the biomarker link and the bridge supplies the transfer rule.",
+            },
+          ],
+          agreed: true,
+          agreementScope: "same-model",
+        },
+      },
+    ],
+  });
+  const c = claims[0];
+  assert.equal(c.verification, "PARTIAL");
+  assert.ok(c.downgradeReasons.includes("PROBE_DISAGREEMENT"));
+  assert.equal(c.needsHumanReview, true);
+  assert.equal(c.reviewReason, "PROBE_DISAGREEMENT");
+  assert.equal(c.probeAudit.runs.length, 2);
+  assert.equal(c.probeAudit.agreed, false);
+
+  // A VERIFIED verdict is also capped at PARTIAL on probe disagreement.
+  const verifiedTarget = {
+    verification: "VERIFIED",
+    verificationStatus: "VERIFIED",
+    downgradeReasons: [],
+    inferenceBridge: { assumptionGrounded: true },
+  };
+  applyCounterexampleProbe(verifiedTarget, c.probeAudit);
+  assert.equal(verifiedTarget.verification, "PARTIAL");
+  assert.equal(verifiedTarget.needsHumanReview, true);
+  assert.ok(verifiedTarget.downgradeReasons.includes("PROBE_DISAGREEMENT"));
+});
+
+test("golden: selection-bias fixture returns PARTIAL with sample, selection, scope, and counterexample reasons", () => {
+  const fixtureUrl = new URL(
+    "../../../skills/verifiable-research-swarm-v2/examples/inference-selection-bias-adversarial.json",
+    import.meta.url
+  );
+  const fixture = JSON.parse(readFileSync(fixtureUrl, "utf8"));
+  const passages = fixture.claim.passages.map((p, i) => ({
+    passageId: p.passageId,
+    sourceId: `S${i + 1}`,
+    url: p.url,
+    domain: new URL(p.url).hostname,
+    text: p.exactQuote,
+  }));
+  const { claims } = verifyGroundedClaims({ passages, claims: [fixture.claim] });
+  const c = claims[0];
+  assert.equal(c.verification, fixture.expectedVerifierOutput.verification);
+  assert.notEqual(c.verification, "VERIFIED");
+  for (const reason of fixture.expectedVerifierOutput.mustIncludeReasons) {
+    assert.ok(
+      c.downgradeReasons.includes(reason),
+      `missing ${reason}; got ${c.downgradeReasons.join(", ")}`
+    );
+  }
+  assert.equal(c.probeAudit.runs.length, 2);
+  assert.ok(c.probeAudit.runs.every((r) => r.counterexampleCategory === "sampling"));
 });

@@ -10,7 +10,8 @@ import {
   verifyGroundedClaims,
   claimGroundingRows,
   formatInferenceBridge,
-  DOWNGRADE_CODES,
+  applyCounterexampleProbe,
+  buildProbeAudit,
 } from "../../src/lib/grounding.js";
 
 const NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
@@ -123,7 +124,7 @@ async function fetchWithRetry(url, options, { agent = "unknown", emit = null, si
   }
 }
 
-async function callQwen(messages, { stream = false, thinking = false, deepThinking = false, temperature = 0.4, max_tokens = 1024, agent = "unknown", emit = null, signal = null } = {}) {
+async function callQwen(messages, { stream = false, thinking = false, deepThinking = false, temperature = 0.4, max_tokens = 1024, agent = "unknown", emit = null, signal = null, model = MODEL } = {}) {
   const useThinking = deepThinking ? true : thinking;
   const res = await withConcurrency(async () => {
     return await fetchWithRetry(NVIDIA_URL, {
@@ -134,7 +135,7 @@ async function callQwen(messages, { stream = false, thinking = false, deepThinki
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: MODEL,
+        model,
         messages,
         max_tokens,
         stream,
@@ -152,8 +153,8 @@ async function callQwen(messages, { stream = false, thinking = false, deepThinki
   return res;
 }
 
-async function completeJSON(messages, { thinking = false, deepThinking = false, max_tokens = 768, agent = "unknown", emit = null, signal = null } = {}) {
-  const res = await callQwen(messages, { stream: false, thinking, deepThinking, max_tokens, agent, emit, signal });
+async function completeJSON(messages, { thinking = false, deepThinking = false, max_tokens = 768, agent = "unknown", emit = null, signal = null, model = MODEL } = {}) {
+  const res = await callQwen(messages, { stream: false, thinking, deepThinking, max_tokens, agent, emit, signal, model });
   const data = await res.json();
   const msg = data.choices?.[0]?.message || {};
   const content = msg.content || "";
@@ -1258,6 +1259,65 @@ async function extractGroundedClaims({ question, researchResults, passages, line
 }
 
 // Counterexample verification prompt: plausible world where premises + bridge hold but claim is false.
+// Always runs twice in isolated calls. Each run sees only the claim, bridge, and passages (no synthesis prose).
+const PROBE_MODEL_A = MODEL;
+const PROBE_MODEL_B = process.env.NVIDIA_PROBE_MODEL || MODEL;
+
+const PROBE_SYSTEM_PROMPT =
+  'You are a strict logic auditor. You see only one claim, its inferenceBridge, and its cited passages. Ignore any report framing or synthesis prose. For each inference claim, decide whether a plausible world exists where the cited passages and the inferenceBridge hold but the claimText is false. Look for hidden empirical premises, non-sequiturs, correlation treated as causation, scope/modality upgrades (some->all, may->will, animals->humans, short-term->permanent), and quantifier upgrades. Before returning foundCounterexample: false, explicitly check: sampling frame, who was excluded, self-selection/opt-in, non-response, population vs sample mismatch, and whether the claim uses universal/regional/global wording not supported by the sample. Return ONLY valid JSON with this forced schema for every claim: {"results":[{"claimId":"C1","foundCounterexample":true|false,"counterexampleCategory":"sampling"|"confounding"|"measurement"|"temporal"|"scope"|"definitional"|"none","counterexampleWorld":"the plausible counterexample world, or empty string if none","whyPremisesHold":"why the cited passages and bridge stay true in that world","whyConclusionFails":"why the claim is false in that world; must be a substantive explanation, never empty or n/a when foundCounterexample is false"}]}. If foundCounterexample is false, you must still explain why the conclusion follows, not just that no counterexample exists.';
+
+const PROBE_CATEGORIES = new Set([
+  "sampling",
+  "confounding",
+  "measurement",
+  "temporal",
+  "scope",
+  "definitional",
+  "none",
+]);
+
+function normalizeProbeResultRun(r, model) {
+  if (!r || typeof r !== "object") return null;
+  if (
+    typeof r.found !== "boolean" &&
+    typeof r.foundCounterexample !== "boolean" &&
+    typeof r.counterexampleFound !== "boolean"
+  ) {
+    return null;
+  }
+  const found = r.foundCounterexample === true || r.found === true || r.counterexampleFound === true;
+  const rawCategory = String(r.counterexampleCategory || "").trim().toLowerCase();
+  const category = PROBE_CATEGORIES.has(rawCategory) ? rawCategory : !found ? "none" : "";
+  return {
+    model,
+    foundCounterexample: found,
+    counterexampleCategory: category,
+    counterexampleWorld: String(r.counterexampleWorld ?? r.description ?? r.explanation ?? "").trim(),
+    whyConclusionFails: String(r.whyConclusionFails ?? "").trim(),
+  };
+}
+
+async function runCounterexampleProbeOnce(payloadClaims, model, emit, signal) {
+  // Fresh message array per run: isolated from synthesis output and from the other run.
+  const messages = [
+    { role: "system", content: PROBE_SYSTEM_PROMPT },
+    { role: "user", content: `Claims to audit:\n${JSON.stringify(payloadClaims)}` },
+  ];
+  const out = await completeJSON(messages, {
+    thinking: false,
+    deepThinking: false,
+    max_tokens: 700,
+    temperature: 0.1,
+    agent: "synthesizer_claims",
+    emit,
+    signal,
+    model,
+  });
+  const parsed = parseJSON(out.content);
+  const results = Array.isArray(parsed?.results) ? parsed.results : [];
+  return { results, usage: out.usage || {} };
+}
+
 async function checkInferenceCounterexamples({ claims, passages, emit, signal }) {
   const inferenceClaims = (claims || []).filter(
     (c) => c && (c.supportType === "INFERENCE" || c.requestedSupportType === "INFERENCE") && Array.isArray(c.passages) && c.passages.length
@@ -1277,44 +1337,37 @@ async function checkInferenceCounterexamples({ claims, passages, emit, signal })
       passageText: String(passageMap.get(p.passageId)?.text || p.passageText || "").slice(0, 500),
     })),
   }));
-  const messages = [
-    {
-      role: "system",
-      content:
-        'You are a strict logic auditor. For each inference claim, decide whether a plausible world exists where the cited passages and the inferenceBridge hold but the claimText is false. Look for hidden empirical premises, non-sequiturs, correlation treated as causation, scope/modality upgrades (some->all, may->will, animals->humans, short-term->permanent), and quantifier upgrades. Return ONLY valid JSON: {"results":[{"claimId":"C1","counterexampleFound":true|false,"explanation":"short reason"}]}.',
-    },
-    { role: "user", content: `Claims to audit:\n${JSON.stringify(payloadClaims)}` },
-  ];
+  const agreementScope = PROBE_MODEL_A !== PROBE_MODEL_B ? "cross-model" : "same-model";
   try {
-    const out = await completeJSON(messages, {
-      thinking: false,
-      deepThinking: false,
-      max_tokens: 700,
-      temperature: 0.1,
-      agent: "synthesizer_claims",
-      emit,
-      signal,
-    });
-    const parsed = parseJSON(out.content);
-    const results = Array.isArray(parsed?.results) ? parsed.results : [];
+    const [runA, runB] = await Promise.all([
+      runCounterexampleProbeOnce(payloadClaims, PROBE_MODEL_A, emit, signal),
+      runCounterexampleProbeOnce(payloadClaims, PROBE_MODEL_B, emit, signal),
+    ]);
     let checked = 0;
-    for (const r of results) {
-      const target = inferenceClaims.find((c) => c.claimId === r?.claimId);
-      if (!target) continue;
+    for (const target of inferenceClaims) {
+      const runs = [];
+      const matchA = runA.results.find((r) => r?.claimId === target.claimId);
+      const matchB = runB.results.find((r) => r?.claimId === target.claimId);
+      const runAResult = normalizeProbeResultRun(matchA, PROBE_MODEL_A);
+      const runBResult = normalizeProbeResultRun(matchB, PROBE_MODEL_B);
+      if (runAResult) runs.push(runAResult);
+      if (runBResult) runs.push(runBResult);
+      if (!runs.length) continue;
+      const audit = buildProbeAudit(runs, { agreementScope });
+      applyCounterexampleProbe(target, audit);
       checked++;
-      if (r?.counterexampleFound) {
-        const reasons = Array.isArray(target.downgradeReasons) ? target.downgradeReasons : [];
-        if (!reasons.includes(DOWNGRADE_CODES.COUNTEREXAMPLE_FOUND)) reasons.push(DOWNGRADE_CODES.COUNTEREXAMPLE_FOUND);
-        if (!reasons.includes(DOWNGRADE_CODES.BRIDGE_NON_SEQUITUR)) reasons.push(DOWNGRADE_CODES.BRIDGE_NON_SEQUITUR);
-        target.downgradeReasons = reasons;
-        target.verification = "PARTIAL";
-        target.verificationStatus = "PARTIAL";
-        target.provenanceCapped = true;
-        const note = String(r?.explanation || "").trim().slice(0, 300);
-        target.auditNote = `${target.auditNote ? `${target.auditNote} ` : ""}${note || "Counterexample check found a plausible world where premises hold but the claim is false."}`;
-      }
     }
-    return { usage: out.usage || {}, checked };
+    if (emit) {
+      emit("trace", {
+        agent: "synthesizer",
+        text: `Counterexample probe: ${checked} inference claim(s) audited with 2 isolated runs (${agreementScope}).`,
+      });
+    }
+    const usage = {};
+    for (const key of new Set([...Object.keys(runA.usage || {}), ...Object.keys(runB.usage || {})])) {
+      usage[key] = (Number(runA.usage?.[key]) || 0) + (Number(runB.usage?.[key]) || 0);
+    }
+    return { usage, checked };
   } catch (err) {
     if (err?.name === "AbortError") throw err;
     if (emit) emit("trace", { agent: "synthesizer", text: `Counterexample check skipped (${err?.message || err}).` });

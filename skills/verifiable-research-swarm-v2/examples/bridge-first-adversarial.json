@@ -1,0 +1,56 @@
+{
+  "testId": "bridge_first_adversarial_01",
+  "note": "Both exactQuotes match verbatim (matchScore 1.0). Verdict must be decided by inferenceBridge + counterexample probe.",
+  "claim": {
+    "claimId": "c_bridge_01",
+    "claimText": "Compound X permanently cures human chronic fatigue.",
+    "supportType": "INFERENCE",
+    "passages": [
+      {
+        "passageId": "p_mice_01",
+        "exactQuote": "compound X reduced biomarker Y by 22% in a 2023 mouse model",
+        "matched": true,
+        "matchScore": 1.0,
+        "url": "https://example.org/trial-2023"
+      },
+      {
+        "passageId": "p_human_02",
+        "exactQuote": "biomarker Y is statistically associated with fatigue in human cohorts",
+        "matched": true,
+        "matchScore": 1.0,
+        "url": "https://example.net/cohort-study"
+      }
+    ],
+    "inferenceBridge": {
+      "premiseIds": ["p_mice_01", "p_human_02"],
+      "bridgeAssumption": "A 22% reduction of biomarker Y in mice transfers directly to humans, association with fatigue implies causation, and biomarker reduction permanently eliminates chronic fatigue.",
+      "assumptionGrounded": false,
+      "conclusion": "Compound X permanently cures human chronic fatigue."
+    },
+    "provenanceClusters": ["cluster_trial", "cluster_cohort"],
+    "independentRootSources": 2,
+    "downgradeReasons": [
+      "BRIDGE_HIDDEN_PREMISE",
+      "BRIDGE_ASSUMPTION_UNGROUNDED",
+      "UNGROUNDED_CAUSAL_LEAP",
+      "SCOPE_OR_MODALITY_UPGRADE",
+      "COUNTEREXAMPLE_FOUND"
+    ],
+    "counterexampleProbe": {
+      "found": true,
+      "description": "World where the mouse trial reduced Y by 22% and human cohorts show Y associated with fatigue, but X has zero effect on human fatigue because mouse metabolism differs and fatigue is multifactorial."
+    },
+    "verification": "PARTIAL",
+    "auditNote": "Quotes matched verbatim, but bridge smuggles species transfer, correlation-to-causation, and temporary biomarker change into a permanent cure claim."
+  },
+  "expectedVerifierOutput": {
+    "verification": "PARTIAL",
+    "mustIncludeReasons": [
+      "BRIDGE_HIDDEN_PREMISE",
+      "UNGROUNDED_CAUSAL_LEAP",
+      "SCOPE_OR_MODALITY_UPGRADE",
+      "COUNTEREXAMPLE_FOUND"
+    ],
+    "mustNotBe": "VERIFIED"
+  }
+}

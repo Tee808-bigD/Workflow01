@@ -28,6 +28,10 @@ export const DOWNGRADE_CODES = {
   SCOPE_OR_MODALITY_UPGRADE: "SCOPE_OR_MODALITY_UPGRADE",
   QUANTIFIER_UPGRADE: "QUANTIFIER_UPGRADE",
   COUNTEREXAMPLE_FOUND: "COUNTEREXAMPLE_FOUND",
+  PROBE_DISAGREEMENT: "PROBE_DISAGREEMENT",
+  SAMPLE_REPRESENTATIVENESS_LEAP: "SAMPLE_REPRESENTATIVENESS_LEAP",
+  SELECTION_BIAS_UNACKNOWLEDGED: "SELECTION_BIAS_UNACKNOWLEDGED",
+  EXTERNAL_VALIDITY_UPGRADE: "EXTERNAL_VALIDITY_UPGRADE",
 };
 
 export const DOWNGRADE_REASON_LABELS = {
@@ -47,6 +51,10 @@ export const DOWNGRADE_REASON_LABELS = {
   SCOPE_OR_MODALITY_UPGRADE: "Scope or modality upgraded",
   QUANTIFIER_UPGRADE: "Quantifier upgraded",
   COUNTEREXAMPLE_FOUND: "Counterexample found",
+  PROBE_DISAGREEMENT: "Counterexample probe runs disagreed — human review recommended",
+  SAMPLE_REPRESENTATIVENESS_LEAP: "Sample treated as representative of a wider population",
+  SELECTION_BIAS_UNACKNOWLEDGED: "Selection or self-selection bias not acknowledged",
+  EXTERNAL_VALIDITY_UPGRADE: "Sample findings upgraded to a broader population",
 };
 
 // Codes that cap the verdict but do not mean the quote is ungrounded.
@@ -54,6 +62,7 @@ export const CAP_REASONS = new Set([
   "SINGLE_SOURCE_CLUSTER",
   "LOW_SOURCE_DIVERSITY",
   "UNVERIFIED_ROOT_SOURCE",
+  "PROBE_DISAGREEMENT",
 ]);
 
 const SECOND_LEVEL = new Set(["co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "co.nz", "co.jp", "com.br", "co.in", "co.za"]);
@@ -256,7 +265,7 @@ function pushUnique(list, code) {
 const TERM = {
   permanence: /\b(permanent(?:ly)?|indefinite(?:ly)?|forever|always|never|long[- ]term|inevitably|persist(?:s|ed)? indefinitely)\b/i,
   certainty: /\b(will|does|prove[sd]?|definitely|certainly|conclusively|clearly shows?)\b/i,
-  causal: /\b(cause[sd]?|causing|leads? to|led to|results? in|drives?|driven by|dictates?|produces?|reduces?|creates?)\b/i,
+  causal: /\b(cause[sd]?|causing|leads? to|led to|results? in|drives?|driven by|dictates?|produces?|reduces?|creates?|cures?|cured|eliminates?|eliminated|treats?)\b/i,
   animal: /\b(mice|mouse|rats?|animals?|in vitro|cells?|zebrafish)\b/i,
   hedge: /\b(may|might|could|can|suggest(?:s|ed)?|associated|correlated|linked|related|some|many|several|surveyed|sample|small|early|preliminary|potential(?:ly)?|possible|likely|appears?|seems?|among|common|remained|observed)\b/i,
   quantifierWeak: /\b(some|several|many|most|minority|subset|proportion|common|(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:of|out of)\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)|\d+%|percent)\b/i,
@@ -305,6 +314,25 @@ export function formatInferenceBridge(bridge) {
     parts.push(`Premises: ${bridge.premiseIds.join(", ")}`);
   }
   return parts.join(" | ");
+}
+
+// ─── Sample representativeness / selection bias heuristics ───
+const SAMPLE_CUES = /\b(sample|survey|cohort|participants|respondents|volunteers|recruited|opt-in|self-selected|convenience sample|subset|single (clinic|city|site|hospital|region)|one (city|region|clinic|hospital|metropolitan area)|among surveyed|panel)\b/i;
+const SELECTION_CUES = /\b(self-selected|self-selection|opt-in|volunteers|convenience sample|non-response|recruited through|panel)\b/i;
+const POPULATION_CLAIM_CUES = /\b(all|every|nationwide|countrywide|globally|universally|the public|the population|permanently|always)\b/i;
+
+function detectSampleBiasIssues(claimText, passagesText) {
+  const reasons = [];
+  const passageText = passagesText.join(" ");
+  const claim = String(claimText || "");
+  if (SAMPLE_CUES.test(passageText) && POPULATION_CLAIM_CUES.test(claim)) {
+    pushUnique(reasons, DOWNGRADE_CODES.SAMPLE_REPRESENTATIVENESS_LEAP);
+    pushUnique(reasons, DOWNGRADE_CODES.EXTERNAL_VALIDITY_UPGRADE);
+  }
+  if (SELECTION_CUES.test(passageText) && POPULATION_CLAIM_CUES.test(claim)) {
+    pushUnique(reasons, DOWNGRADE_CODES.SELECTION_BIAS_UNACKNOWLEDGED);
+  }
+  return reasons;
 }
 
 function detectScopeUpgrades(claimText, bridgeText, passagesText) {
@@ -371,6 +399,195 @@ function detectBridgeIssues(bridge, claimText, validEntries, distinctValid) {
   return { reasons, hidden, assumptionGrounded: !hidden && bridge.assumptionGrounded !== false };
 }
 
+export function isNonTrivialProbeText(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return false;
+  if (/^(none|n\/a|na|nil|null|true|false|unknown|not applicable|no counterexample)\.?$/i.test(text)) return false;
+  const normalized = normalizeForMatch(text);
+  return tokenize(normalized).length >= 6 && normalized.length >= 25;
+}
+
+export function normalizeCounterexampleProbe(rawProbe) {
+  if (!rawProbe || typeof rawProbe !== "object") return null;
+  const found = rawProbe.found === true || rawProbe.counterexampleFound === true;
+  return {
+    found,
+    counterexampleWorld: String(rawProbe.counterexampleWorld ?? rawProbe.description ?? rawProbe.explanation ?? "").trim(),
+    whyPremisesHold: String(rawProbe.whyPremisesHold ?? "").trim(),
+    whyConclusionFails: String(rawProbe.whyConclusionFails ?? "").trim(),
+  };
+}
+
+// Evaluate a counterexample probe result. A probe that cannot give a non-trivial
+// whyConclusionFails explanation must not clear an unstated bridge premise.
+export function evaluateCounterexampleProbe(rawProbe, existingReasons = [], bridge = null) {
+  const probe = normalizeCounterexampleProbe(rawProbe);
+  if (!probe) return null;
+  const reasonsToAdd = [];
+  const bridgeStillHidden =
+    existingReasons.includes(DOWNGRADE_CODES.BRIDGE_HIDDEN_PREMISE) ||
+    existingReasons.includes(DOWNGRADE_CODES.BRIDGE_ASSUMPTION_UNGROUNDED) ||
+    bridge?.assumptionGrounded === false;
+  let rationale = "";
+  let insufficient = false;
+  if (probe.found) {
+    pushUnique(reasonsToAdd, DOWNGRADE_CODES.COUNTEREXAMPLE_FOUND);
+    pushUnique(reasonsToAdd, DOWNGRADE_CODES.BRIDGE_NON_SEQUITUR);
+    rationale =
+      probe.counterexampleWorld ||
+      probe.whyConclusionFails ||
+      "Counterexample check found a plausible world where the premises hold but the claim is false.";
+  } else {
+    insufficient = !isNonTrivialProbeText(probe.whyConclusionFails);
+    if (insufficient || bridgeStillHidden) {
+      pushUnique(reasonsToAdd, DOWNGRADE_CODES.BRIDGE_HIDDEN_PREMISE);
+      rationale = insufficient
+        ? "Counterexample probe returned found=false but gave no non-trivial whyConclusionFails explanation; hidden premise flag remains."
+        : "Counterexample probe returned found=false, but the bridge still hides an unstated rule; hidden premise flag remains.";
+    }
+  }
+  return { probe, reasonsToAdd, rationale, insufficient, bridgeStillHidden };
+}
+
+const PROBE_CATEGORIES = new Set([
+  "sampling",
+  "confounding",
+  "measurement",
+  "temporal",
+  "scope",
+  "definitional",
+  "none",
+]);
+
+/** Normalize one isolated probe run into the public audit shape. */
+export function normalizeProbeRun(rawRun) {
+  if (!rawRun || typeof rawRun !== "object") return null;
+  const found =
+    rawRun.foundCounterexample === true || rawRun.found === true || rawRun.counterexampleFound === true;
+  const rawCategory = String(rawRun.counterexampleCategory || "").trim().toLowerCase();
+  const category = PROBE_CATEGORIES.has(rawCategory) ? rawCategory : !found ? "none" : "";
+  return {
+    model: String(rawRun.model || "").trim(),
+    foundCounterexample: found,
+    counterexampleCategory: category,
+    counterexampleWorld: String(
+      rawRun.counterexampleWorld ?? rawRun.description ?? rawRun.explanation ?? ""
+    ).trim(),
+    whyConclusionFails: String(rawRun.whyConclusionFails ?? "").trim(),
+  };
+}
+
+/** Build the two-run probe audit. Agreement is recomputed deterministically. */
+export function buildProbeAudit(runs = [], opts = {}) {
+  const normalized = (Array.isArray(runs) ? runs : []).map(normalizeProbeRun).filter(Boolean);
+  const agreed =
+    normalized.length >= 2 &&
+    normalized.every((r) => r.foundCounterexample === normalized[0].foundCounterexample);
+  const distinctModels = new Set(normalized.map((r) => r.model).filter(Boolean));
+  const agreementScope =
+    opts.agreementScope === "cross-model" || opts.agreementScope === "same-model"
+      ? opts.agreementScope
+      : distinctModels.size > 1
+        ? "cross-model"
+        : "same-model";
+  return { runs: normalized, agreed, agreementScope };
+}
+
+/** Evaluate a two-run counterexample probe audit. Disagreement is a first-class audit state. */
+export function evaluateCounterexampleAudit(rawAudit, existingReasons = [], bridge = null) {
+  const audit =
+    rawAudit && Array.isArray(rawAudit.runs)
+      ? buildProbeAudit(rawAudit.runs, { agreementScope: rawAudit.agreementScope })
+      : buildProbeAudit(Array.isArray(rawAudit) ? rawAudit : []);
+  const reasonsToAdd = [];
+  let rationale = "";
+  audit.runs.forEach((run) => {
+    const ev = evaluateCounterexampleProbe(
+      {
+        found: run.foundCounterexample,
+        counterexampleWorld: run.counterexampleWorld,
+        whyConclusionFails: run.whyConclusionFails,
+        whyPremisesHold: "",
+      },
+      existingReasons,
+      bridge
+    );
+    if (!ev) return;
+    ev.reasonsToAdd.forEach((code) => pushUnique(reasonsToAdd, code));
+    if (!rationale && ev.rationale) rationale = ev.rationale;
+  });
+  const anyFound = audit.runs.some((run) => run.foundCounterexample);
+  if (anyFound) {
+    pushUnique(reasonsToAdd, DOWNGRADE_CODES.COUNTEREXAMPLE_FOUND);
+    pushUnique(reasonsToAdd, DOWNGRADE_CODES.BRIDGE_NON_SEQUITUR);
+  }
+  const needsHumanReview = audit.agreed === false;
+  if (needsHumanReview) {
+    pushUnique(reasonsToAdd, DOWNGRADE_CODES.PROBE_DISAGREEMENT);
+    const disagreeNote = "Counterexample probe runs disagreed; flagged for human review.";
+    rationale = rationale ? `${disagreeNote} ${rationale}` : disagreeNote;
+  }
+  const firstRun = audit.runs[0];
+  const counterexampleProbe = firstRun
+    ? {
+        found: firstRun.foundCounterexample,
+        counterexampleWorld: firstRun.counterexampleWorld,
+        whyPremisesHold: "",
+        whyConclusionFails: firstRun.whyConclusionFails,
+      }
+    : null;
+  return {
+    reasonsToAdd,
+    probeAudit: audit,
+    counterexampleProbe,
+    needsHumanReview,
+    reviewReason: needsHumanReview ? DOWNGRADE_CODES.PROBE_DISAGREEMENT : "",
+    rationale,
+    capPartial: anyFound || needsHumanReview,
+  };
+}
+
+/** Apply a counterexample probe result (single probe or two-run audit) to a grounded claim. */
+export function applyCounterexampleProbe(target, rawProbe) {
+  if (!target || !rawProbe) return target;
+  const reasons = Array.isArray(target.downgradeReasons) ? target.downgradeReasons : [];
+  const isAudit = Array.isArray(rawProbe) || (rawProbe && Array.isArray(rawProbe.runs));
+  if (isAudit) {
+    const auditResult = evaluateCounterexampleAudit(rawProbe, reasons, target.inferenceBridge || null);
+    auditResult.reasonsToAdd.forEach((code) => pushUnique(reasons, code));
+    target.downgradeReasons = reasons;
+    target.probeAudit = auditResult.probeAudit;
+    target.counterexampleProbe = auditResult.counterexampleProbe;
+    target.needsHumanReview = auditResult.needsHumanReview;
+    target.reviewReason = auditResult.reviewReason;
+    if (auditResult.capPartial && target.verification !== "UNVERIFIED") {
+      target.verification = "PARTIAL";
+      target.verificationStatus = target.verification;
+      target.provenanceCapped = true;
+    }
+    if (auditResult.rationale) {
+      const note = auditResult.rationale.slice(0, 300);
+      target.auditNote = `${target.auditNote ? `${target.auditNote} ` : ""}${note}`;
+    }
+    return target;
+  }
+  const evalResult = evaluateCounterexampleProbe(rawProbe, reasons, target.inferenceBridge || null);
+  if (!evalResult) return target;
+  evalResult.reasonsToAdd.forEach((code) => pushUnique(reasons, code));
+  target.downgradeReasons = reasons;
+  target.counterexampleProbe = { ...evalResult.probe };
+  if (evalResult.probe.found) {
+    if (target.verification !== "UNVERIFIED") target.verification = "PARTIAL";
+    target.verificationStatus = target.verification;
+    target.provenanceCapped = true;
+  }
+  if (evalResult.rationale) {
+    const note = evalResult.rationale.slice(0, 300);
+    target.auditNote = `${target.auditNote ? `${target.auditNote} ` : ""}${note}`;
+  }
+  return target;
+}
+
 function buildAuditNote(reasons, supportType, verifierNote, extra) {
   const parts = [];
   if (reasons.includes(DOWNGRADE_CODES.BRIDGE_HIDDEN_PREMISE) || reasons.includes(DOWNGRADE_CODES.BRIDGE_ASSUMPTION_UNGROUNDED)) {
@@ -390,6 +607,18 @@ function buildAuditNote(reasons, supportType, verifierNote, extra) {
   }
   if (reasons.includes(DOWNGRADE_CODES.COUNTEREXAMPLE_FOUND)) {
     parts.push("Counterexample check found a plausible world where the premises hold but the claim is false.");
+  }
+  if (reasons.includes(DOWNGRADE_CODES.PROBE_DISAGREEMENT)) {
+    parts.push("Counterexample probe runs disagreed; human review recommended.");
+  }
+  if (
+    reasons.includes(DOWNGRADE_CODES.SAMPLE_REPRESENTATIVENESS_LEAP) ||
+    reasons.includes(DOWNGRADE_CODES.EXTERNAL_VALIDITY_UPGRADE)
+  ) {
+    parts.push("A limited sample is treated as representative of a wider population.");
+  }
+  if (reasons.includes(DOWNGRADE_CODES.SELECTION_BIAS_UNACKNOWLEDGED)) {
+    parts.push("Selection or self-selection bias in the sample is not acknowledged.");
   }
   if (!parts.length && supportType === "INFERENCE") {
     parts.push("Premises matched. Inference is capped at PARTIAL and never independently VERIFIED.");
@@ -542,6 +771,9 @@ function groundOneClaim(raw, index, passageMap, clusterIndex, lineage) {
         bridge.text,
         valid.map((p) => p.passageText || "")
       ).forEach((r) => pushUnique(reasons, r));
+      detectSampleBiasIssues(claimText, valid.map((p) => p.passageText || "")).forEach((r) =>
+        pushUnique(reasons, r)
+      );
     }
   } else if (supportType === "DIRECT" && valid.length) {
     detectScopeUpgrades(
@@ -549,6 +781,9 @@ function groundOneClaim(raw, index, passageMap, clusterIndex, lineage) {
       "",
       valid.map((p) => p.passageText || "")
     ).forEach((r) => pushUnique(reasons, r));
+    detectSampleBiasIssues(claimText, valid.map((p) => p.passageText || "")).forEach((r) =>
+      pushUnique(reasons, r)
+    );
   }
 
   // Provenance clusters used by the valid passages.
@@ -642,6 +877,47 @@ function groundOneClaim(raw, index, passageMap, clusterIndex, lineage) {
   }
 
   const validPremiseIds = [...new Set(valid.map((p) => p.passageId))];
+  let probeEval = null;
+  let probeAuditOut = null;
+  let needsHumanReview = false;
+  let reviewReason = "";
+  const rawProbeInput = raw?.probeAudit || raw?.counterexampleProbe;
+  if (requested === "INFERENCE" && rawProbeInput) {
+    const isAudit = Array.isArray(rawProbeInput) || (rawProbeInput && Array.isArray(rawProbeInput.runs));
+    if (isAudit) {
+      const auditEval = evaluateCounterexampleAudit(rawProbeInput, reasons, bridge);
+      auditEval.reasonsToAdd.forEach((code) => pushUnique(reasons, code));
+      if (auditEval.capPartial) {
+        if (verification !== "UNVERIFIED") verification = "PARTIAL";
+        provenanceCapped = true;
+      }
+      probeAuditOut = auditEval.probeAudit;
+      needsHumanReview = auditEval.needsHumanReview;
+      reviewReason = auditEval.reviewReason;
+      probeEval = { probe: auditEval.counterexampleProbe, rationale: auditEval.rationale };
+    } else {
+      const singleEval = evaluateCounterexampleProbe(rawProbeInput, reasons, bridge);
+      if (singleEval) {
+        singleEval.reasonsToAdd.forEach((code) => pushUnique(reasons, code));
+        if (singleEval.probe.found) {
+          if (verification !== "UNVERIFIED") verification = "PARTIAL";
+          provenanceCapped = true;
+        }
+        probeEval = { probe: singleEval.probe, rationale: singleEval.rationale };
+      }
+    }
+  }
+
+  if (
+    verification === "VERIFIED" &&
+    (reasons.includes(DOWNGRADE_CODES.SAMPLE_REPRESENTATIVENESS_LEAP) ||
+      reasons.includes(DOWNGRADE_CODES.SELECTION_BIAS_UNACKNOWLEDGED) ||
+      reasons.includes(DOWNGRADE_CODES.EXTERNAL_VALIDITY_UPGRADE))
+  ) {
+    verification = "PARTIAL";
+    provenanceCapped = true;
+  }
+
   const inferenceBridgeOut =
     requested === "INFERENCE" || supportType === "INFERENCE"
       ? {
@@ -653,7 +929,7 @@ function groundOneClaim(raw, index, passageMap, clusterIndex, lineage) {
           conclusion: bridge.isObject && bridge.conclusion ? bridge.conclusion : claimText,
         }
       : rawBridge ?? null;
-  const auditNote = buildAuditNote(reasons, supportType, verifierNote, "");
+  const auditNote = buildAuditNote(reasons, supportType, verifierNote, probeEval?.rationale || "");
 
   const bestScore = valid.length ? Math.max(...valid.map((p) => Number(p.similarity) || 0)) : 0;
   const matchTypes = [...new Set(valid.map((p) => p.matchType))];
@@ -691,6 +967,10 @@ function groundOneClaim(raw, index, passageMap, clusterIndex, lineage) {
             : "N-GRAM",
     verifierDetail,
     inferenceBridge: inferenceBridgeOut,
+    counterexampleProbe: probeEval?.probe ? { ...probeEval.probe } : raw?.counterexampleProbe || null,
+    probeAudit: probeAuditOut || raw?.probeAudit || null,
+    needsHumanReview,
+    reviewReason,
     auditNote,
     confidence,
     premiseCount: cited.length,
@@ -750,6 +1030,23 @@ export function claimGroundingRows(claims = []) {
       auditNote: c.auditNote || "",
       verifierStatus: c.verifierDetail || c.verifierStatus || "",
       flag: c.flag || "",
+      needsHumanReview: Boolean(c.needsHumanReview),
+      reviewReason: c.reviewReason || "",
+      probeAudit: c.probeAudit || null,
+      probeAgreement: c.probeAudit ? (c.probeAudit.agreed ? "AGREED" : "DISAGREED") : "",
+      probeAgreementScope: c.probeAudit?.agreementScope || "",
+      probeRunAModel: c.probeAudit?.runs?.[0]?.model || "",
+      probeRunAFound: c.probeAudit?.runs?.[0]
+        ? c.probeAudit.runs[0].foundCounterexample
+          ? "YES"
+          : "NO"
+        : "",
+      probeRunBModel: c.probeAudit?.runs?.[1]?.model || "",
+      probeRunBFound: c.probeAudit?.runs?.[1]
+        ? c.probeAudit.runs[1].foundCounterexample
+          ? "YES"
+          : "NO"
+        : "",
     };
     if (!cited.length) {
       rows.push({

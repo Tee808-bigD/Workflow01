@@ -66,6 +66,15 @@
               "conclusion": { "type": "string" }
             }
           },
+          "counterexampleProbe": {
+            "type": "object",
+            "properties": {
+              "found": { "type": "boolean" },
+              "counterexampleWorld": { "type": "string" },
+              "whyPremisesHold": { "type": "string" },
+              "whyConclusionFails": { "type": "string" }
+            }
+          },
           "provenanceClusters": { "type": "array", "items": { "type": "string" } },
           "independentRootSources": { "type": "number" },
           "downgradeReasons": { "type": "array", "items": { "type": "string" } },
