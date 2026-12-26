@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/schemas/boardroom-package.schema.json",
+  "title": "BoardroomPackage",
+  "type": "object",
+  "required": ["meta", "executiveSummary", "findings", "sources", "lineage"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["title"],
+      "properties": {
+        "title": { "type": "string" },
+        "question": { "type": "string" },
+        "generatedAt": { "type": "string" },
+        "model": { "type": "string" },
+        "classification": { "type": "string", "enum": ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"] }
+      }
+    },
+    "executiveSummary": {
+      "type": "object",
+      "required": ["bottomLine", "verdict"],
+      "properties": {
+        "bottomLine": { "type": "string" },
+        "keyTakeaways": { "type": "array", "items": { "type": "string" } },
+        "confidenceScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "sourceDiversityScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "verdict": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "heading": { "type": "string" },
+          "body": { "type": "string" },
+          "verification": { "$ref": "#/$defs/verdict" },
+          "sourceUrls": { "type": "array", "items": { "type": "string", "format": "uri" } }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "title": { "type": "string" },
+          "url": { "type": "string", "format": "uri" },
+          "domain": { "type": "string" },
+          "rootDomain": { "type": "string" },
+          "canonicalUrl": { "type": "string", "format": "uri" },
+          "publishedAt": { "type": "string" },
+          "snippet": { "type": "string" },
+          "citedUrls": { "type": "array", "items": { "type": "string" } },
+          "outboundLinks": { "type": "array", "items": { "type": "string" } },
+          "quotedStrings": { "type": "array", "items": { "type": "string" } },
+          "verification": { "$ref": "#/$defs/verdict" }
+        }
+      }
+    },
+    "lineage": {
+      "type": "object",
+      "required": ["totalSources", "distinctDomains", "independentRootSources", "dependencyRatio", "singleSourceEcho"],
+      "properties": {
+        "totalSources": { "type": "integer", "minimum": 0 },
+        "distinctDomains": { "type": "integer", "minimum": 0 },
+        "independentRootSources": { "type": "integer", "minimum": 0 },
+        "dependencyRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "singleSourceEcho": { "type": "boolean" },
+        "singleSourceDependency": { "type": "boolean" },
+        "dependencyWarning": { "type": "string" },
+        "editorGuidance": { "type": "string" }
+      }
+    },
+    "lineageClusters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rootClaimOrSource": { "type": "string" },
+          "rootUrl": { "type": "string", "format": "uri" },
+          "rootDomain": { "type": "string" },
+          "rootTitle": { "type": "string" },
+          "rootPublishedAt": { "type": "string" },
+          "rootOrigin": { "type": "boolean" },
+          "rootRole": { "const": "root" },
+          "rootBasis": { "type": "string", "enum": ["earliest_timestamp", "cited_primary_url", "trust_rank", ""] },
+          "rootHasPrimaryEvidence": { "type": "boolean" },
+          "hasPrimaryEvidence": { "type": "boolean" },
+          "earliestPublishedAt": { "type": "string" },
+          "latestPublishedAt": { "type": "string" },
+          "clusterSize": { "type": "integer", "minimum": 1 },
+          "independent": { "type": "boolean" },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["url"],
+              "properties": {
+                "title": { "type": "string" },
+                "url": { "type": "string", "format": "uri" },
+                "domain": { "type": "string" },
+                "rootDomain": { "type": "string" },
+                "canonicalUrl": { "type": "string" },
+                "publishedAt": { "type": "string" },
+                "role": { "const": "derivative" },
+                "rootOrigin": { "const": false }
+              }
+            }
+          }
+        }
+      }
+    },
+    "matrix": { "type": "array", "items": { "type": "object" } },
+    "riskRegister": { "type": "array", "items": { "type": "object" } },
+    "recommendations": { "type": "array", "items": { "type": "object" } },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "totalLatencyMs": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "domains": { "type": "array", "items": { "type": "string" } },
+        "highQuality": { "type": "boolean" }
+      }
+    }
+  },
+  "$defs": {
+    "verdict": { "type": "string", "enum": ["VERIFIED", "PARTIAL", "UNVERIFIED"] }
+  }
+}

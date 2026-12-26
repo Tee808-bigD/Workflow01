@@ -5,6 +5,19 @@ markdown
 [![GitHub issues](https://img.shields.io/github/issues/Tee808-bigD/Workflow01)](https://github.com/Tee808-bigD/Workflow01/issues)
 [![GitHub license](https://img.shields.io/github/license/Tee808-bigD/Workflow01)](https://github.com/Tee808-bigD/Workflow01/blob/main/LICENSE) *(Add a license file if needed)*
 
+## 🧩 Packaged as a Reusable Skill
+
+**`verifiable-research-swarm`** is a portable playbook and script set for building transparent,
+provenance-aware multi-agent research tools with answer-first UX, rate-limit-safe serverless
+chunking, and Office/PDF exports.
+
+- Skill entry: [`skills/verifiable-research-swarm/SKILL.md`](skills/verifiable-research-swarm/SKILL.md)
+- Reference implementation: [`Documents/project/`](Documents/project/)
+- Live app: https://workflow01.onrender.com
+
+It includes provenance clustering rules, single-source echo caps, search provider and rate-limit
+playbooks, Office export contracts, and golden test fixtures.
+
 ## 📖 About
 
 **Workflow01** is a multi-agent system designed to [**add your project's main purpose here** — e.g., "coordinate automated tasks, simulate collaborative AI behavior, or process distributed workflows"]. It leverages both JavaScript (51%) and Python (48.3%) to create a flexible, cross-platform architecture.
