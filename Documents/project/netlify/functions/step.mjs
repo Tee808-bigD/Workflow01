@@ -429,6 +429,93 @@ async function duckDuckGoRequest(query, count, signal) {
   };
 }
 
+function decodeXmlEntities(s) {
+  return String(s || "")
+    .replace(/<!\[CDATA\[|\]\]>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, " ");
+}
+
+function parseRssItems(xml, count) {
+  const items = [];
+  const blocks = String(xml || "").match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
+  for (const block of blocks) {
+    const rawTitle = (block.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || "";
+    const rawLink = (block.match(/<link>([\s\S]*?)<\/link>/i) || [])[1] || (block.match(/<guid[^>]*>([\s\S]*?)<\/guid>/i) || [])[1] || "";
+    const rawDesc = (block.match(/<description>([\s\S]*?)<\/description>/i) || [])[1] || "";
+    const title = stripHtml(decodeXmlEntities(rawTitle));
+    let link = decodeXmlEntities(rawLink).trim();
+    const snippet = stripHtml(decodeXmlEntities(rawDesc)).slice(0, 500);
+    let domain = "";
+    try { domain = new URL(link).hostname.replace(/^www\./, ""); } catch {}
+    // Bing News RSS wraps publisher links in a bing.com redirect. Decode the real URL.
+    if (domain === "bing.com" || domain.endsWith(".bing.com")) {
+      try {
+        const real = new URL(link).searchParams.get("url");
+        if (real) {
+          link = real;
+          domain = new URL(link).hostname.replace(/^www\./, "");
+        }
+      } catch {}
+    }
+    // Google News RSS links are redirects; use the <source url> publisher domain.
+    if (domain === "news.google.com" || domain === "google.com") {
+      const sourceMatch = block.match(/<source[^>]*url=["']([^"']+)["']/i);
+      if (sourceMatch) {
+        try { domain = new URL(decodeXmlEntities(sourceMatch[1])).hostname.replace(/^www\./, ""); } catch {}
+      }
+    }
+    if (!title || !link.startsWith("http") || !domain) continue;
+    if (/(^|\.)bing\.com$/.test(domain) || domain === "news.google.com" || domain === "google.com") continue;
+    if (items.some((x) => x.url === link)) continue;
+    items.push({ title, url: link, snippet, domain });
+    if (items.length >= count) break;
+  }
+  return items;
+}
+
+async function rssRequest(url, count, signal) {
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      Accept: "application/rss+xml, application/xml, text/xml, */*",
+    },
+    signal,
+  });
+  const status = res.status;
+  if (!res.ok) {
+    let text = "";
+    try { text = (await res.text()).slice(0, 180); } catch {}
+    return { status, results: [], images: [], error: `HTTP ${status}: ${text}` };
+  }
+  const xml = await res.text();
+  return { status, results: parseRssItems(xml, count), images: [], error: null };
+}
+
+function bingNewsRequest(query, count, signal) {
+  return rssRequest(`https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&count=${Math.max(count, 5)}`, count, signal);
+}
+
+function googleNewsRequest(query, count, signal) {
+  return rssRequest(
+    `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`,
+    count,
+    signal
+  );
+}
+
+function yahooNewsRequest(query, count, signal) {
+  const yQuery = `${query} (site:yahoo.com OR site:aol.com)`;
+  return rssRequest(`https://www.bing.com/news/search?q=${encodeURIComponent(yQuery)}&format=rss&count=${Math.max(count, 5)}`, count, signal);
+}
+
+function wireNewsRequest(query, count, signal) {
+  const wireQuery = `${query} (site:reuters.com OR site:apnews.com OR site:bbc.com OR site:bloomberg.com OR site:ft.com OR site:nytimes.com OR site:theguardian.com)`;
+  return rssRequest(`https://www.bing.com/news/search?q=${encodeURIComponent(wireQuery)}&format=rss&count=${Math.max(count, 5)}`, count, signal);
+}
+
 async function searchWeb(query, { signal = null, emit = null, agent = "unknown", maxLinks = 3, maxImages = 2 } = {}) {
   const q = String(query || "").slice(0, 120);
   const sources = [];
@@ -464,7 +551,20 @@ async function searchWeb(query, { signal = null, emit = null, agent = "unknown",
     addImages(out.images);
   }
 
-  // 2. Keyless fallbacks: Wikipedia (sources + pageimages) and Openverse.
+  // 2. Keyless news + web providers (parallel) to get many independent domains:
+  //    Bing News RSS, Google News RSS, wire/outlet search, Yahoo/AOL search, DuckDuckGo HTML.
+  if (sources.length < maxLinks) {
+    const outs = await Promise.all([
+      runSearchProvider("bing-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => bingNewsRequest(q, 6, sig)),
+      runSearchProvider("google-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => googleNewsRequest(q, 6, sig)),
+      runSearchProvider("wire-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => wireNewsRequest(q, 6, sig)),
+      runSearchProvider("yahoo-news", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => yahooNewsRequest(q, 6, sig)),
+      runSearchProvider("duckduckgo", DDG_TIMEOUT_MS, signal, emit, agent, (sig) => duckDuckGoRequest(q, 4, sig)),
+    ]);
+    for (const out of outs) addSources(out.results);
+  }
+
+  // 3. Wikipedia as a supplemental fallback, not the default source.
   if (sources.length < maxLinks) {
     const out = await runSearchProvider("wikipedia", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => wikipediaRequest(q, 4, sig));
     addSources(out.results);
@@ -476,12 +576,6 @@ async function searchWeb(query, { signal = null, emit = null, agent = "unknown",
   if (images.length < maxImages) {
     const out = await runSearchProvider("openverse", SEARCH_TIMEOUT_MS, signal, emit, agent, (sig) => openverseRequest(q, maxImages, sig));
     addImages(out.images);
-  }
-
-  // 3. DuckDuckGo HTML as last resort (short timeout).
-  if (sources.length === 0) {
-    const out = await runSearchProvider("duckduckgo", DDG_TIMEOUT_MS, signal, emit, agent, (sig) => duckDuckGoRequest(q, 4, sig));
-    addSources(out.results);
   }
 
   if (sources.length === 0 && images.length === 0) {
@@ -497,7 +591,13 @@ function domainReputation(domain) {
   if (d.endsWith(".gov") || d.endsWith(".edu") || d.endsWith(".ac.uk")) return 90;
   if (d.includes("arxiv.org") || d.includes("pubmed") || d.includes("nature.com") || d.includes("sciencedirect")) return 85;
   if (d.includes("wikipedia.org") || d.includes("britannica.com")) return 75;
-  if (d.includes("reuters.com") || d.includes("apnews.com") || d.includes("bbc.com")) return 80;
+  if (
+    d.includes("reuters.com") || d.includes("apnews.com") || d.includes("bbc.") ||
+    d.includes("bloomberg.com") || d.includes("ft.com") || d.includes("economist.com") ||
+    d.includes("cnn.com") || d.includes("nytimes.com") || d.includes("theguardian.com") ||
+    d.includes("washingtonpost.com") || d.includes("npr.org") || d.includes("aljazeera.com") || d.includes("afp.com")
+  ) return 80;
+  if (d.includes("yahoo.com") || d.includes("aol.com") || d.includes("msn.com") || d.includes("newsweek.com") || d.includes("time.com")) return 65;
   if (d.includes("github.com") || d.includes("stackoverflow.com")) return 70;
   if (d.includes("medium.com") || d.includes("substack.com")) return 55;
   return 40;
