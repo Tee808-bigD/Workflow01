@@ -25,7 +25,7 @@ const stepHandler = (await import("./netlify/functions/step.mjs")).default;
 const DIST_DIR = path.join(__dirname, "dist");
 const PORT = Number(process.env.PORT) || 8888;
 const HOST = process.env.HOST || "0.0.0.0";
-const MAX_BODY_BYTES = 32 * 1024;
+const MAX_BODY_BYTES = 512 * 1024;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",

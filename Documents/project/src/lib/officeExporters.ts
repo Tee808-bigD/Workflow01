@@ -193,12 +193,29 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     { key: "sources", width: 10 },
     { key: "topSource", width: 46 },
     { key: "detail", width: 60 },
+    { key: "supportType", width: 16 },
+    { key: "downgradeReasons", width: 40 },
+    { key: "quoteMatchScore", width: 16 },
+    { key: "independentRoots", width: 16 },
   ];
-  s2.addRow(["Claim", "Status", "Impact", "Confidence", "Source Count", "Top Source URL", "Detail"]);
-  styleHeaderRow(s2, 7);
+  s2.addRow([
+    "Claim",
+    "Verdict",
+    "Impact",
+    "Confidence",
+    "Source Count",
+    "Top Source URL",
+    "Detail",
+    "Support Type",
+    "Downgrade Reasons",
+    "Quote Match Score",
+    "Independent Root Sources",
+  ]);
+  styleHeaderRow(s2, 11);
   const statusConfidence: Record<string, number> = { VERIFIED: 85, PARTIAL: 55, UNVERIFIED: 25 };
-  doc.findings.forEach((f) => {
+  doc.findings.forEach((f: any) => {
     const top = safeHttpUrl(f.evidence?.[0]?.url || "");
+    const reasons = Array.isArray(f.downgradeReasons) ? f.downgradeReasons.join(", ") : "";
     const r = s2.addRow([
       cleanText(f.claim, 200),
       f.status,
@@ -207,16 +224,23 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
       (f.evidence || []).length,
       "",
       cleanText(f.detail, hq ? 8000 : 1200),
+      f.supportType || "",
+      cleanText(reasons, 300),
+      Number(f.quoteMatchScore) || 0,
+      Number(f.independentRootSources) || 0,
     ]);
     paint(r.getCell(2), STATUS_FILL[f.status]);
     paint(r.getCell(3), LEVEL_FILL[f.impact]);
     r.getCell(4).numFmt = "0";
     r.getCell(5).numFmt = "0";
     r.getCell(7).alignment = { wrapText: true, vertical: "top" };
+    r.getCell(9).alignment = { wrapText: true, vertical: "top" };
+    r.getCell(10).numFmt = "0%";
+    r.getCell(11).numFmt = "0";
     linkCell(r.getCell(6), top, top ? top.slice(0, 44) : "");
   });
   if (doc.findings.length) {
-    s2.autoFilter = { from: "A1", to: `G${doc.findings.length + 1}` };
+    s2.autoFilter = { from: "A1", to: `K${doc.findings.length + 1}` };
   }
 
   // 3. Evidence & Sources
@@ -243,6 +267,65 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     linkCell(r.getCell(6), s.url, safeHttpUrl(s.url));
   });
   if (doc.sources.length) s3.autoFilter = { from: "A1", to: `G${doc.sources.length + 1}` };
+
+  // 3a. Claim → Passage Grounding (deterministic claim-to-passage mapping)
+  const sGround = wb.addWorksheet("Claim Grounding");
+  sGround.columns = [
+    { key: "claimId", width: 10 },
+    { key: "claimText", width: 46 },
+    { key: "verification", width: 14 },
+    { key: "supportType", width: 16 },
+    { key: "downgradeReasons", width: 40 },
+    { key: "independentRoots", width: 14 },
+    { key: "matchScore", width: 12 },
+    { key: "passageId", width: 10 },
+    { key: "exactQuote", width: 60 },
+    { key: "sourceUrl", width: 52 },
+    { key: "verifier", width: 34 },
+    { key: "inferenceBridge", width: 50 },
+    { key: "auditNote", width: 50 },
+    { key: "flag", width: 34 },
+  ];
+  sGround.addRow(["Claim ID", "Claim", "Verdict", "Support Type", "Downgrade Reasons", "Independent Root Sources", "Quote Match Score", "Passage ID", "Exact Quote", "Source URL", "Verifier", "Inference Bridge", "Audit Note", "Flag"]);
+  styleHeaderRow(sGround, 14);
+  const groundingRows = ((doc as any).grounding || []) as any[];
+  if (!groundingRows.length) {
+    sGround.addRow(["", "No grounded claims recorded.", "", "", "", "", "", "", "", "", "", "", "", ""]);
+  } else {
+    groundingRows.forEach((g) => {
+      const reasons = Array.isArray(g.downgradeReasons) ? g.downgradeReasons.join(", ") : g.downgradeReasonText || "";
+      const r = sGround.addRow([
+        g.claimId || "",
+        cleanText(g.claimText, 300),
+        g.verification || "",
+        g.supportType || "",
+        cleanText(reasons, 300),
+        Number(g.independentRootSources) || 0,
+        Number(g.matchScore) || 0,
+        g.passageId || "",
+        cleanText(g.exactQuote, 600),
+        "",
+        cleanText(g.verifierStatus, 200),
+        cleanText(g.inferenceBridge, 500),
+        cleanText(g.auditNote, 500),
+        cleanText(g.flag, 200),
+      ]);
+      r.getCell(2).alignment = { wrapText: true, vertical: "top" };
+      r.getCell(5).alignment = { wrapText: true, vertical: "top" };
+      r.getCell(9).alignment = { wrapText: true, vertical: "top" };
+      r.getCell(12).alignment = { wrapText: true, vertical: "top" };
+      r.getCell(13).alignment = { wrapText: true, vertical: "top" };
+      r.getCell(7).numFmt = "0%";
+      r.getCell(6).numFmt = "0";
+      if (g.verification === "VERIFIED") paint(r.getCell(3), STATUS_FILL.VERIFIED);
+      else if (g.verification === "PARTIAL") paint(r.getCell(3), STATUS_FILL.PARTIAL);
+      else if (g.verification === "UNVERIFIED") paint(r.getCell(3), STATUS_FILL.UNVERIFIED);
+      if (g.supportType === "DIRECT") paint(r.getCell(4), STATUS_FILL.VERIFIED);
+      else if (g.supportType === "INFERENCE") paint(r.getCell(4), STATUS_FILL.PARTIAL);
+      else if (g.supportType === "UNSUPPORTED") paint(r.getCell(4), STATUS_FILL.UNVERIFIED);
+      linkCell(r.getCell(10), g.sourceUrl, safeHttpUrl(g.sourceUrl) || g.sourceUrl || "");
+    });
+  }
 
   // 3b. Source Lineage (provenance clusters)
   const sLin = wb.addWorksheet("Source Lineage");
@@ -798,6 +881,82 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
           })
         );
       });
+    });
+  }
+
+  // Appendix C: claim → passage grounding
+  const wordGrounding = ((doc as any).grounding || []) as any[];
+  if (wordGrounding.length) {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        spacing: { before: 240 },
+        children: [new TextRun({ text: "Appendix C — Claim → Passage Grounding", color: BRAND.navy })],
+      })
+    );
+    wordGrounding.forEach((g) => {
+      const url = safeHttpUrl(g.sourceUrl);
+      children.push(
+        new Paragraph({
+          spacing: { before: 80, after: 20 },
+          children: [
+            new TextRun({ text: `${g.claimId} [${g.verification || "UNVERIFIED"}] [${g.supportType}] `, bold: true, size: 19 }),
+            new TextRun({ text: cleanText(g.claimText, 300), size: 19 }),
+            ...(g.flag ? [new TextRun({ text: `  ⚠ ${cleanText(g.flag, 160)}`, bold: true, size: 18, color: "9C0006" })] : []),
+          ],
+        })
+      );
+      const reasonList = Array.isArray(g.downgradeReasons) ? g.downgradeReasons.join(", ") : g.downgradeReasonText || "";
+      if (reasonList) {
+        children.push(
+          new Paragraph({
+            bullet: { level: 0 },
+            spacing: { after: 20 },
+            children: [new TextRun({ text: `Downgrade reasons: ${cleanText(reasonList, 300)}`, size: 18, color: "9C0006", bold: true })],
+          })
+        );
+      }
+      children.push(
+        new Paragraph({
+          bullet: { level: 0 },
+          spacing: { after: 20 },
+          children: [
+            new TextRun({ text: `Passage ${g.passageId || "—"}: `, bold: true, size: 18 }),
+            new TextRun({ text: cleanText(g.exactQuote || "—", 600), italics: true, size: 18 }),
+          ],
+        })
+      );
+      children.push(
+        new Paragraph({
+          bullet: { level: 0 },
+          spacing: { after: 20 },
+          children: [
+            new TextRun({ text: `Source: `, bold: true, size: 18 }),
+            ...(url
+              ? [new ExternalHyperlink({ link: url, children: [new TextRun({ text: url, style: "Hyperlink", color: "0563C1", underline: {}, size: 17 })] })]
+              : [new TextRun({ text: g.sourceUrl || "—", size: 18 })]),
+            new TextRun({ text: `  Match: ${Math.round((Number(g.matchScore) || 0) * 100)}% | Independent root sources: ${Number(g.independentRootSources) || 0} | Verifier: ${cleanText(g.verifierStatus || "", 160)}`, size: 17, color: "64748B" }),
+          ],
+        })
+      );
+      if (g.inferenceBridge) {
+        children.push(
+          new Paragraph({
+            bullet: { level: 0 },
+            spacing: { after: 20 },
+            children: [new TextRun({ text: `Inference bridge: ${cleanText(g.inferenceBridge, 600)}`, size: 18, color: "475569" })],
+          })
+        );
+      }
+      if (g.auditNote) {
+        children.push(
+          new Paragraph({
+            bullet: { level: 0 },
+            spacing: { after: 20 },
+            children: [new TextRun({ text: `Audit note: ${cleanText(g.auditNote, 600)}`, size: 18, italic: true, color: "475569" })],
+          })
+        );
+      }
     });
   }
 

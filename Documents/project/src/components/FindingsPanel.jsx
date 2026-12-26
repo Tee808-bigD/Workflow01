@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { normalizeOfficeDoc, officeDocFromResearchDocument, officeWarning } from "../lib/officeSchema.js";
+import { locateQuoteInText, CAP_REASONS, DOWNGRADE_REASON_LABELS } from "../lib/grounding.js";
 
 const MONO = "'Space Mono', monospace";
 
@@ -32,6 +33,41 @@ const BADGE_STYLES = {
   PARTIAL: { color: "#f59e0b", bg: "rgba(245,158,11,0.14)", border: "rgba(245,158,11,0.45)" },
   UNVERIFIED: { color: "#ef4444", bg: "rgba(239,68,68,0.14)", border: "rgba(239,68,68,0.45)" },
 };
+
+const SUPPORT_BADGE_STYLES = {
+  DIRECT: { label: "DIRECT PASSAGE", color: "#34d399", bg: "rgba(16,185,129,0.12)", border: "rgba(16,185,129,0.45)" },
+  INFERENCE: { label: "INFERENCE (2 premises)", color: "#c084fc", bg: "rgba(168,85,247,0.12)", border: "rgba(168,85,247,0.45)" },
+  UNSUPPORTED: { label: "NO PASSAGE (FLAGGED)", color: "#ff6b8b", bg: "rgba(239,68,68,0.12)", border: "rgba(239,68,68,0.45)" },
+};
+
+function supportBadgeOf(type) {
+  return SUPPORT_BADGE_STYLES[type] || SUPPORT_BADGE_STYLES.UNSUPPORTED;
+}
+
+function buildHighlightSegments(text, quotes) {
+  const ranges = [];
+  (quotes || []).forEach((q) => {
+    const loc = locateQuoteInText(text, q);
+    if (loc) ranges.push(loc);
+  });
+  if (!ranges.length) return null;
+  ranges.sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r.start <= last.end) last.end = Math.max(last.end, r.end);
+    else merged.push({ ...r });
+  }
+  const parts = [];
+  let cursor = 0;
+  merged.forEach((r, i) => {
+    if (r.start > cursor) parts.push({ text: text.slice(cursor, r.start), hit: false, key: `t${i}` });
+    parts.push({ text: text.slice(r.start, r.end), hit: true, key: `h${i}` });
+    cursor = r.end;
+  });
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), hit: false, key: "tail" });
+  return parts;
+}
 
 const PRIORITY_STYLES = {
   HIGH: "#ff6b35",
@@ -172,6 +208,8 @@ export default function FindingsPanel({
   researchDocument,
   officeDoc,
   verificationClaims,
+  groundedClaims,
+  passages,
   verificationBadges,
   trustScore,
   sourceDiversityScore,
@@ -187,6 +225,8 @@ export default function FindingsPanel({
   const [expandedCards, setExpandedCards] = useState({});
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [highlightUrls, setHighlightUrls] = useState({});
+  const [selectedClaimId, setSelectedClaimId] = useState(null);
+  const [expandedBridges, setExpandedBridges] = useState({});
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewTab, setPreviewTab] = useState("doc");
   const [officeBusy, setOfficeBusy] = useState(null);
@@ -312,6 +352,97 @@ export default function FindingsPanel({
       sourceList,
     };
   }, [lineage, researchDocument, sources]);
+  const groundedClaimList = useMemo(() => {
+    if (researchDocument?.groundedClaims?.length) return researchDocument.groundedClaims;
+    return groundedClaims || [];
+  }, [researchDocument, groundedClaims]);
+  const passageStore = useMemo(() => {
+    if (researchDocument?.passages?.length) return researchDocument.passages;
+    return passages || [];
+  }, [researchDocument, passages]);
+  const passagesByUrl = useMemo(() => {
+    const map = {};
+    (passageStore || []).forEach((p) => {
+      if (!p?.url) return;
+      if (!map[p.url]) map[p.url] = [];
+      map[p.url].push(p);
+    });
+    return map;
+  }, [passageStore]);
+  const claimAudit = useMemo(() => {
+    const counts = { VERIFIED: 0, PARTIAL: 0, UNVERIFIED: 0, downgraded: 0, reasons: {} };
+    (groundedClaimList || []).forEach((cl) => {
+      const v = cl.verification || cl.verificationStatus || "UNVERIFIED";
+      if (counts[v] !== undefined) counts[v] += 1;
+      const rs = Array.isArray(cl.downgradeReasons) ? cl.downgradeReasons : [];
+      if (rs.length) counts.downgraded += 1;
+      rs.forEach((r) => {
+        counts.reasons[r] = (counts.reasons[r] || 0) + 1;
+      });
+    });
+    return counts;
+  }, [groundedClaimList]);
+  const selectedClaim = useMemo(
+    () => groundedClaimList.find((c) => c.claimId === selectedClaimId) || null,
+    [groundedClaimList, selectedClaimId]
+  );
+  const selectedPassageHits = useMemo(() => {
+    const map = {};
+    (selectedClaim?.passages || []).forEach((p) => {
+      if (!p.matched || !p.sourceUrl) return;
+      if (!map[p.sourceUrl]) map[p.sourceUrl] = [];
+      map[p.sourceUrl].push(p);
+    });
+    return map;
+  }, [selectedClaim]);
+
+  const selectClaim = (claim) => {
+    if (!claim) return;
+    setSelectedClaimId(claim.claimId);
+    const urls = {};
+    (claim.passages || []).forEach((p) => {
+      if (p.matched && (p.sourceUrl || p.url)) urls[p.sourceUrl || p.url] = true;
+    });
+    setHighlightUrls(urls);
+    setEvidenceOpen(true);
+  };
+
+  const openCluster = (cluster) => {
+    if (!cluster) return;
+    const urls = {};
+    if (cluster.rootUrl) urls[cluster.rootUrl] = true;
+    (cluster.sources || []).forEach((s) => {
+      if (s?.url) urls[s.url] = true;
+    });
+    setHighlightUrls(urls);
+    setEvidenceOpen(true);
+  };
+
+  const toggleBridge = (claimId) => {
+    setExpandedBridges((prev) => ({ ...prev, [claimId]: !prev[claimId] }));
+  };
+
+  const renderPassageText = (text, url) => {
+    const hits = selectedPassageHits[url] || [];
+    const quotes = hits.map((h) => h.exactQuote).filter(Boolean);
+    let segments = quotes.length ? buildHighlightSegments(text, quotes) : null;
+    if (quotes.length && !segments) segments = [{ text, hit: true, key: "whole" }];
+    if (!segments) return <div className="passage-text">{text}</div>;
+    return (
+      <div className={`passage-text${hits.length ? " is-hit" : ""}`}>
+        {segments.map((s) =>
+          s.hit ? (
+            <span key={s.key} className="passage-quote">
+              {s.text}
+            </span>
+          ) : (
+            <span key={s.key}>{s.text}</span>
+          )
+        )}
+      </div>
+    );
+  };
+
   const answerText = synthesisText || researchDocument?.summary || "";
   const pipeline = useMemo(() => derivePipeline(events), [events]);
   const latestTrace = useMemo(() => latestTraceEvent(events), [events]);
@@ -357,50 +488,72 @@ export default function FindingsPanel({
     const domain = src?.domain || hostOf(url);
     const isHot = !!highlightUrls[url];
     const isRoot = !!opts.root;
+    const srcPassages = passagesByUrl[url]?.length
+      ? passagesByUrl[url]
+      : src?.snippet
+        ? [{ passageId: "", sourceId: "", text: src.snippet }]
+        : [];
     return (
-      <a
-        key={key}
-        href={url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className={`evidence-source${isHot ? " is-highlighted" : ""}`}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          padding: isRoot ? "10px 12px" : "7px 12px",
-          background: isHot ? "rgba(0,212,255,0.1)" : isRoot ? "rgba(0,212,255,0.07)" : "rgba(10,16,28,0.7)",
-          border: isHot
-            ? "1px solid rgba(0,212,255,0.6)"
-            : isRoot
-              ? "1px solid rgba(0,212,255,0.45)"
-              : "1px solid rgba(56,189,248,0.16)",
-          borderRadius: 6,
-          textDecoration: "none",
-          color: "#cbd5e1",
-          fontSize: 10,
-          transition: "all 0.2s",
-        }}
-      >
-        <img
-          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=16`}
-          alt=""
-          width={16}
-          height={16}
-          style={{ borderRadius: 2, flexShrink: 0 }}
-          loading="lazy"
-        />
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 10, color: "#7dd3fc", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {isRoot ? `ROOT · ${src?.title || url}` : `↳ ${src?.title || url}`}
+      <div key={key} style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`evidence-source${isHot ? " is-highlighted" : ""}`}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: isRoot ? "10px 12px" : "7px 12px",
+            background: isHot ? "rgba(0,212,255,0.1)" : isRoot ? "rgba(0,212,255,0.07)" : "rgba(10,16,28,0.7)",
+            border: isHot
+              ? "1px solid rgba(0,212,255,0.6)"
+              : isRoot
+                ? "1px solid rgba(0,212,255,0.45)"
+                : "1px solid rgba(56,189,248,0.16)",
+            borderRadius: 6,
+            textDecoration: "none",
+            color: "#cbd5e1",
+            fontSize: 10,
+            transition: "all 0.2s",
+          }}
+        >
+          <img
+            src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=16`}
+            alt=""
+            width={16}
+            height={16}
+            style={{ borderRadius: 2, flexShrink: 0 }}
+            loading="lazy"
+          />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 10, color: "#7dd3fc", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              {isRoot ? `ROOT · ${src?.title || url}` : `↳ ${src?.title || url}`}
+            </div>
+            <div style={{ fontSize: 8, color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              {domain}
+              {src?.verification ? ` · ${src.verification}` : ""}
+              {isRoot ? (opts.independent ? " · independent origin" : " · single-source cluster") : " · derivative"}
+            </div>
           </div>
-          <div style={{ fontSize: 8, color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {domain}
-            {src?.verification ? ` · ${src.verification}` : ""}
-            {isRoot ? (opts.independent ? " · independent origin" : " · single-source cluster") : " · derivative"}
-          </div>
-        </div>
-      </a>
+        </a>
+        {srcPassages.map((p, pi) => {
+          const hits = selectedPassageHits[url] || [];
+          const isHitPassage = hits.some((h) => !p.passageId || h.passageId === p.passageId);
+          return (
+            <div key={`${key}-p-${pi}`} style={{ marginLeft: isRoot ? 0 : 26 }}>
+              {p.passageId && (
+                <div style={{ fontSize: 7, color: isHitPassage ? "#7dd3fc" : "#64748b", letterSpacing: "0.06em", marginBottom: 2 }}>
+                  {p.passageId}
+                  {p.sourceId ? ` · ${p.sourceId}` : ""}
+                  {isHitPassage ? " · MATCHED QUOTE" : ""}
+                </div>
+              )}
+              {renderPassageText(p.text, url)}
+            </div>
+          );
+        })}
+      </div>
     );
   };
 
@@ -843,6 +996,30 @@ export default function FindingsPanel({
                       >
                         {f.verification}
                       </button>
+                      {(Array.isArray(f.claims) ? f.claims : []).map((cl) => {
+                        const sb = supportBadgeOf(cl.supportType);
+                        return (
+                          <button
+                            key={`${f._key}-${cl.claimId}`}
+                            onClick={() => selectClaim(cl)}
+                            title={`${cl.claimText || ""} ${cl.flag ? `— ${cl.flag}` : ""}`}
+                            style={{
+                              fontFamily: MONO,
+                              fontSize: 8,
+                              fontWeight: 700,
+                              letterSpacing: "0.05em",
+                              color: sb.color,
+                              background: sb.bg,
+                              border: `1px solid ${sb.border}`,
+                              borderRadius: 999,
+                              padding: "4px 9px",
+                              cursor: "pointer",
+                            }}
+                          >
+                            {sb.label}
+                          </button>
+                        );
+                      })}
                       <button
                         onClick={() => onViewProcess("trace")}
                         style={{
@@ -987,6 +1164,357 @@ export default function FindingsPanel({
                           }}
                         />
                       ))}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Grounded claims: deterministic claim-to-passage support badges + audit */}
+      {groundedClaimList.length > 0 && (
+        <div style={{ marginTop: 18 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "baseline",
+              justifyContent: "space-between",
+              gap: 8,
+              flexWrap: "wrap",
+              marginBottom: 8,
+            }}
+          >
+            <span style={{ fontSize: 10, color: "#00d4ff", letterSpacing: "0.1em" }}>
+              CLAIM CHECK · GROUNDED CLAIMS ({groundedClaimList.length})
+            </span>
+            <span style={{ fontSize: 9, color: "#64748b" }}>
+              Click a claim or passage chip to highlight its exact passage quote
+            </span>
+          </div>
+          {/* Aggregate audit counts + reason breakdown */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              flexWrap: "wrap",
+              marginBottom: 10,
+              padding: "6px 8px",
+              borderRadius: 6,
+              border: "1px solid rgba(56,189,248,0.16)",
+              background: "rgba(5,10,20,0.45)",
+              fontSize: 8,
+              color: "#94a3b8",
+            }}
+          >
+            <span style={{ color: "#10b981" }}>VERIFIED {claimAudit.VERIFIED}</span>
+            <span style={{ color: "#64748b" }}>·</span>
+            <span style={{ color: "#f59e0b" }}>PARTIAL {claimAudit.PARTIAL}</span>
+            <span style={{ color: "#64748b" }}>·</span>
+            <span style={{ color: "#ef4444" }}>UNVERIFIED {claimAudit.UNVERIFIED}</span>
+            <span style={{ color: "#64748b" }}>·</span>
+            <span style={{ color: "#fbbf24" }}>DOWNGRADED {claimAudit.downgraded}</span>
+            {Object.entries(claimAudit.reasons).map(([code, n]) => (
+              <span
+                key={code}
+                style={{
+                  padding: "2px 6px",
+                  borderRadius: 999,
+                  border: `1px solid ${CAP_REASONS.has(code) ? "rgba(251,191,36,0.45)" : "rgba(239,68,68,0.45)"}`,
+                  background: CAP_REASONS.has(code) ? "rgba(251,191,36,0.1)" : "rgba(239,68,68,0.1)",
+                  color: CAP_REASONS.has(code) ? "#fbbf24" : "#ff6b8b",
+                }}
+              >
+                {code} ×{n}
+              </span>
+            ))}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {groundedClaimList.map((cl) => {
+              const sb = supportBadgeOf(cl.supportType);
+              const reasonsCodes = Array.isArray(cl.downgradeReasons) ? cl.downgradeReasons : [];
+              const isInference = cl.supportType === "INFERENCE" || cl.requestedSupportType === "INFERENCE";
+              // Inference can never show a clean green VERIFIED badge.
+              const verdictStatus = isInference ? "PARTIAL" : cl.verification || cl.verificationStatus || "UNVERIFIED";
+              const vb = badgeOf(verdictStatus);
+              const isSel = selectedClaimId === cl.claimId;
+              const premiseN = Number(cl.validPremiseCount ?? (cl.passages || []).filter((p) => p.matched).length ?? 0);
+              const sbLabel = cl.supportType === "INFERENCE" ? `INFERENCE (${premiseN} premises)` : sb.label;
+              const bridgeOpen = !!expandedBridges[cl.claimId];
+              const bridgeObj = cl.inferenceBridge && typeof cl.inferenceBridge === "object" ? cl.inferenceBridge : null;
+              const bridgePremiseIds = bridgeObj && Array.isArray(bridgeObj.premiseIds) ? bridgeObj.premiseIds : [];
+              return (
+                <article
+                  key={cl.claimId}
+                  className="grounded-claim"
+                  onClick={() => selectClaim(cl)}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 8,
+                    border: isSel ? "1px solid rgba(0,212,255,0.6)" : `1px solid ${sb.border}`,
+                    background: isSel ? "rgba(0,212,255,0.07)" : "rgba(6,11,22,0.6)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 5 }}>
+                    <span style={{ fontSize: 8, color: "#64748b", letterSpacing: "0.08em" }}>{cl.claimId}</span>
+                    <span
+                      style={{
+                        fontFamily: MONO,
+                        fontSize: 8,
+                        fontWeight: 700,
+                        letterSpacing: "0.05em",
+                        color: vb.color,
+                        background: vb.bg,
+                        border: `1px solid ${vb.border}`,
+                        borderRadius: 999,
+                        padding: "3px 8px",
+                      }}
+                    >
+                      {verdictStatus}
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: MONO,
+                        fontSize: 8,
+                        fontWeight: 700,
+                        letterSpacing: "0.05em",
+                        color: sb.color,
+                        background: sb.bg,
+                        border: `1px solid ${sb.border}`,
+                        borderRadius: 999,
+                        padding: "3px 8px",
+                      }}
+                    >
+                      {sbLabel}
+                    </span>
+                    {isInference && (
+                      <span style={{ fontSize: 8, color: "#c084fc" }}>
+                        PREMISES {Number(cl.validPremiseCount ?? 0)}/{Number(cl.premiseCount ?? (cl.passages || []).length)}
+                      </span>
+                    )}
+                    <span style={{ fontSize: 8, color: "#64748b" }}>
+                      {cl.verifierStatus || cl.verifierStatus === "UNMATCHED" ? cl.verifierStatus : ""}
+                      {cl.verifierScore != null ? ` · match ${Math.round(Number(cl.verifierScore) * 100)}%` : ""}
+                      {cl.independentRootSources != null ? ` · ${Number(cl.independentRootSources)} indep root(s)` : ""}
+                    </span>
+                  </div>
+                  {/* Inline downgrade-reason chips (visible, not hover-only) */}
+                  {reasonsCodes.length > 0 && (
+                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 5 }}>
+                      {reasonsCodes.map((code) => {
+                        const cap = CAP_REASONS.has(code);
+                        return (
+                          <span
+                            key={code}
+                            title={DOWNGRADE_REASON_LABELS[code] || code}
+                            style={{
+                              fontFamily: MONO,
+                              fontSize: 8,
+                              fontWeight: 700,
+                              letterSpacing: "0.04em",
+                              padding: "2px 6px",
+                              borderRadius: 4,
+                              color: cap ? "#fbbf24" : "#ff6b8b",
+                              background: cap ? "rgba(251,191,36,0.12)" : "rgba(239,68,68,0.12)",
+                              border: `1px solid ${cap ? "rgba(251,191,36,0.45)" : "rgba(239,68,68,0.45)"}`,
+                            }}
+                          >
+                            ⚑ {code}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div style={{ fontSize: 11, color: "#e2e8f0", lineHeight: 1.55 }}>{cl.claimText}</div>
+                  {cl.flag && (
+                    <div style={{ fontSize: 9, color: "#ff6b8b", marginTop: 4 }}>⚑ {cl.flag}</div>
+                  )}
+                  {isInference && (
+                    <div style={{ marginTop: 5 }}>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleBridge(cl.claimId);
+                        }}
+                        style={{
+                          fontFamily: MONO,
+                          fontSize: 8,
+                          fontWeight: 700,
+                          color: "#c084fc",
+                          background: "rgba(168,85,247,0.1)",
+                          border: "1px solid rgba(168,85,247,0.35)",
+                          borderRadius: 999,
+                          padding: "3px 8px",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {bridgeOpen ? "▾ Hide inference bridge" : "▸ Show inference bridge"}
+                      </button>
+                      {bridgeOpen && (
+                        <div
+                          style={{
+                            fontSize: 9,
+                            color: "#cbd5e1",
+                            marginTop: 5,
+                            lineHeight: 1.55,
+                            padding: "7px 9px",
+                            borderRadius: 6,
+                            border: "1px solid rgba(168,85,247,0.3)",
+                            background: "rgba(168,85,247,0.06)",
+                          }}
+                        >
+                          {bridgeObj ? (
+                            <>
+                              {bridgePremiseIds.length > 0 && (
+                                <div style={{ marginBottom: 4 }}>
+                                  <div style={{ color: "#c084fc", fontSize: 8, letterSpacing: "0.06em" }}>PREMISE PASSAGES</div>
+                                  {bridgePremiseIds.map((pid) => {
+                                    const pp = (cl.passages || []).find((p) => p.passageId === pid);
+                                    return (
+                                      <div key={pid} style={{ marginTop: 2 }}>
+                                        <span style={{ color: pp?.matched ? "#7dd3fc" : "#ff6b8b" }}>{pid} {pp?.matched ? "✓" : "✗"}</span>{" "}
+                                        {pp ? `“${String(pp.exactQuote || "").slice(0, 180)}”` : "not cited"}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              <div>
+                                <span style={{ color: "#c084fc", fontSize: 8, letterSpacing: "0.06em" }}>ASSUMPTION: </span>
+                                {bridgeObj.bridgeAssumption || "—"}{" "}
+                                <span style={{ color: bridgeObj.assumptionGrounded ? "#34d399" : "#ff6b8b" }}>
+                                  [{bridgeObj.assumptionGrounded ? "GROUNDED" : "UNGROUNDED"}]
+                                </span>
+                              </div>
+                              {bridgeObj.conclusion && (
+                                <div style={{ marginTop: 2 }}>
+                                  <span style={{ color: "#c084fc", fontSize: 8, letterSpacing: "0.06em" }}>CONCLUSION: </span>
+                                  {bridgeObj.conclusion}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div>{cl.inferenceBridge ? `Bridge: ${cl.inferenceBridge}` : "No inference bridge supplied — claim downgraded."}</div>
+                          )}
+                          {reasonsCodes.length > 0 && (
+                            <div style={{ marginTop: 5, color: "#ff6b8b" }}>
+                              <span style={{ fontSize: 8, letterSpacing: "0.06em" }}>WHY FLAGGED: </span>
+                              {reasonsCodes.map((code) => DOWNGRADE_REASON_LABELS[code] || code).join("; ")}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(cl.passages || []).length > 0 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6 }}>
+                      {cl.passages.map((p, pi) => {
+                        const pUrl = p.sourceUrl || p.url || "";
+                        if (p.matched) {
+                          return (
+                            <button
+                              key={`${cl.claimId}-p-${pi}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                selectClaim(cl);
+                              }}
+                              title="Open Evidence drawer and highlight matched span"
+                              style={{
+                                textAlign: "left",
+                                fontFamily: MONO,
+                                fontSize: 9,
+                                color: "#94a3b8",
+                                lineHeight: 1.5,
+                                background: "rgba(0,212,255,0.06)",
+                                border: "1px solid rgba(0,212,255,0.22)",
+                                borderRadius: 5,
+                                padding: "4px 6px",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <span style={{ color: "#7dd3fc" }}>
+                                {p.passageId || "—"} ✓
+                              </span>{" "}
+                              “{String(p.exactQuote || "").slice(0, 180)}”{" "}
+                              {pUrl && <span style={{ color: "#64748b" }}>· {p.domain || hostOf(pUrl)}</span>}{" "}
+                              <span style={{ color: "#475569" }}>
+                                · match {Math.round(Number(p.matchScore ?? p.similarity ?? 0) * 100)}%
+                              </span>
+                            </button>
+                          );
+                        }
+                        const explain =
+                          p.reason === "EMPTY_QUOTE"
+                            ? "Empty quote: no exact quote was supplied for this passage."
+                            : p.reason === "QUOTE_TOO_SHORT"
+                              ? "Quote too short: needs at least 5 words and 25 characters."
+                              : p.reason === "PASSAGE_ID_MISSING"
+                                ? `Passage ID missing: ${p.passageId || "none"} is not in the retrieved passage store.`
+                                : `Quote not found in this passage (match ${Math.round(Number(p.matchScore ?? p.similarity ?? 0) * 100)}%).`;
+                        return (
+                          <div
+                            key={`${cl.claimId}-p-${pi}`}
+                            style={{
+                              fontFamily: MONO,
+                              fontSize: 9,
+                              color: "#ff6b8b",
+                              lineHeight: 1.5,
+                              background: "rgba(239,68,68,0.06)",
+                              border: "1px solid rgba(239,68,68,0.24)",
+                              borderRadius: 5,
+                              padding: "4px 6px",
+                            }}
+                          >
+                            <span>
+                              {p.passageId || "—"} ✗
+                            </span>{" "}
+                            {explain}
+                            {p.exactQuote ? (
+                              <div style={{ color: "#94a3b8", marginTop: 2 }}>
+                                “{String(p.exactQuote).slice(0, 180)}”
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {(cl.provenanceClusters || []).length > 0 && (
+                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
+                      {cl.provenanceClusters.map((pc, pci) => (
+                        <button
+                          key={`${cl.claimId}-pc-${pci}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openCluster(pc);
+                          }}
+                          title="Open provenance cluster (root vs derivatives)"
+                          style={{
+                            fontFamily: MONO,
+                            fontSize: 8,
+                            color: pc.independent ? "#34d399" : "#fbbf24",
+                            background: pc.independent ? "rgba(16,185,129,0.1)" : "rgba(251,191,36,0.1)",
+                            border: `1px solid ${pc.independent ? "rgba(16,185,129,0.4)" : "rgba(251,191,36,0.4)"}`,
+                            borderRadius: 999,
+                            padding: "3px 8px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          ◇ {(pc.rootDomain || hostOf(pc.rootUrl) || "unknown").toUpperCase()} ·{" "}
+                          {pc.independent ? "INDEPENDENT ROOT" : "SINGLE-SOURCE"} · {(pc.sources || []).length} derivative(s)
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ fontSize: 8, color: "#475569", marginTop: 4 }}>
+                    {cl.verifierDetail || cl.verifierStatus}
+                    {cl.provenanceCapped && cl.provenanceNote ? ` · ${cl.provenanceNote}` : ""}
+                  </div>
+                  {cl.auditNote && (
+                    <div style={{ fontSize: 8, color: "#64748b", marginTop: 3, lineHeight: 1.5, fontStyle: "italic" }}>
+                      Audit: {cl.auditNote}
                     </div>
                   )}
                 </article>

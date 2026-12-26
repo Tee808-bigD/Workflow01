@@ -32,6 +32,8 @@ export default function App() {
     reasoningCollapsed, setReasoningCollapsed,
     verificationBadges, setVerificationBadges,
     verificationClaims, setVerificationClaims,
+    groundedClaims,
+    passages,
     sourceDiversityScore, setSourceDiversityScore,
     researchDocument, setResearchDocument,
     mode, setMode,
@@ -109,6 +111,35 @@ export default function App() {
           border-color: #00d4ff !important;
           background: rgba(0, 212, 255, 0.1) !important;
           box-shadow: 0 0 0 1px rgba(0, 212, 255, 0.35);
+        }
+
+        .passage-text {
+          font-size: 9px;
+          line-height: 1.6;
+          color: #94a3b8;
+          margin-top: 4px;
+          padding: 6px 8px;
+          background: rgba(5, 10, 20, 0.55);
+          border: 1px solid rgba(56, 189, 248, 0.12);
+          border-radius: 5px;
+          word-break: break-word;
+        }
+        .passage-text.is-hit {
+          border-color: rgba(0, 212, 255, 0.45);
+          background: rgba(0, 212, 255, 0.06);
+        }
+        .passage-quote {
+          background: rgba(250, 204, 21, 0.28);
+          color: #fef08a;
+          padding: 1px 2px;
+          border-radius: 2px;
+        }
+        .grounded-claim {
+          cursor: pointer;
+          transition: border-color 0.2s, background 0.2s;
+        }
+        .grounded-claim:hover {
+          border-color: rgba(0, 212, 255, 0.5) !important;
         }
 
         @keyframes pulse-ring {
@@ -535,6 +566,8 @@ export default function App() {
           researchDocument={researchDocument}
           officeDoc={officeDoc}
           verificationClaims={verificationClaims}
+          groundedClaims={groundedClaims}
+          passages={passages}
           verificationBadges={verificationBadges}
           trustScore={trustScore}
           sourceDiversityScore={sourceDiversityScore}

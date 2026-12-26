@@ -1,4 +1,11 @@
 // ─── Export Utilities ─────────────────────────────────────────
+import { claimGroundingRows } from "./grounding.js";
+
+function groundingRowsFor(doc) {
+  if (Array.isArray(doc?.groundingRows) && doc.groundingRows.length) return doc.groundingRows;
+  if (Array.isArray(doc?.groundedClaims) && doc.groundedClaims.length) return claimGroundingRows(doc.groundedClaims);
+  return [];
+}
 
 const downloadBlob = (filename, content, mime) => {
   const blob = new Blob([content], { type: `${mime};charset=utf-8` });
@@ -112,6 +119,22 @@ export function toMarkdown(doc) {
     });
   }
 
+  const groundingRows = groundingRowsFor(doc);
+  if (groundingRows.length > 0) {
+    lines.push("## Claim → Passage Grounding");
+    lines.push("");
+    lines.push("| Claim | Verdict | Support Type | Downgrade Reasons | Inference Bridge | Audit Note | Passage | Exact Quote | Source URL | Match Score | Independent Root Sources | Verifier |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    groundingRows.forEach((r) => {
+      const esc = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+      const reasons = Array.isArray(r.downgradeReasons) ? r.downgradeReasons.join(", ") : r.downgradeReasonText || "";
+      lines.push(
+        `| ${esc(r.claimId)} ${esc(r.claimText)} | ${esc(r.verification)} | ${esc(r.supportType)}${r.flag ? ` (${esc(r.flag)})` : ""} | ${esc(reasons) || "—"} | ${esc(r.inferenceBridge) || "—"} | ${esc(r.auditNote) || "—"} | ${esc(r.passageId)} | ${esc(r.exactQuote)} | ${esc(r.sourceUrl)} | ${r.matchScore ? `${Math.round(Number(r.matchScore) * 100)}%` : "0%"} | ${Number(r.independentRootSources) || 0} | ${esc(r.verifierStatus)} |`
+      );
+    });
+    lines.push("");
+  }
+
   if (doc.images && doc.images.length > 0) {
     lines.push("## Factual Images");
     lines.push("");
@@ -206,6 +229,23 @@ export function toText(doc) {
       if (f.sourceUrls && f.sourceUrls.length > 0) {
         lines.push("Sources: " + f.sourceUrls.join(", "));
       }
+      lines.push("");
+    });
+  }
+
+  const textGroundingRows = groundingRowsFor(doc);
+  if (textGroundingRows.length > 0) {
+    lines.push("CLAIM → PASSAGE GROUNDING");
+    lines.push("-".repeat(40));
+    textGroundingRows.forEach((r) => {
+      const reasons = Array.isArray(r.downgradeReasons) ? r.downgradeReasons.join(", ") : r.downgradeReasonText || "";
+      lines.push(`${r.claimId} [${r.verification}] [${r.supportType}] ${r.claimText}`);
+      lines.push(`  Passage: ${r.passageId || "—"} | Quote: ${r.exactQuote || "—"}`);
+      lines.push(`  Source: ${r.sourceUrl || "—"} | Match: ${Math.round((Number(r.matchScore) || 0) * 100)}% | Independent roots: ${Number(r.independentRootSources) || 0}`);
+      if (reasons) lines.push(`  Downgrade reasons: ${reasons}`);
+      if (r.inferenceBridge) lines.push(`  Inference bridge: ${r.inferenceBridge}`);
+      if (r.auditNote) lines.push(`  Audit note: ${r.auditNote}`);
+      lines.push(`  Verifier: ${r.verifierStatus}${r.flag ? ` | FLAG: ${r.flag}` : ""}`);
       lines.push("");
     });
   }
@@ -558,6 +598,21 @@ export function toClaimMarkdown(doc) {
       lines.push("");
     });
   }
+  const claimGrounding = groundingRowsFor(doc);
+  if (claimGrounding.length > 0) {
+    lines.push("## Claim → Passage Grounding");
+    lines.push("");
+    lines.push("| Claim | Verdict | Support Type | Downgrade Reasons | Inference Bridge | Audit Note | Passage | Exact Quote | Source URL | Match Score | Independent Root Sources |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    claimGrounding.forEach((r) => {
+      const esc = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+      const reasons = Array.isArray(r.downgradeReasons) ? r.downgradeReasons.join(", ") : r.downgradeReasonText || "";
+      lines.push(
+        `| ${esc(r.claimId)} ${esc(r.claimText)} | ${esc(r.verification)} | ${esc(r.supportType)} | ${esc(reasons) || "—"} | ${esc(r.inferenceBridge) || "—"} | ${esc(r.auditNote) || "—"} | ${esc(r.passageId)} | ${esc(r.exactQuote)} | ${esc(r.sourceUrl)} | ${Math.round((Number(r.matchScore) || 0) * 100)}% | ${Number(r.independentRootSources) || 0} |`
+      );
+    });
+    lines.push("");
+  }
   if (doc.evidence && doc.evidence.length > 0) {
     lines.push("## Evidence");
     lines.push("");
@@ -600,6 +655,10 @@ export function toClaimCsv(doc) {
   });
   (doc.evidence || []).forEach((e, i) => {
     add("Evidence", `Source ${i + 1}`, `${e.title || e.url || ""} | ${e.url || ""} | ${e.domain || ""} | ${e.stance || "neutral"}`);
+  });
+  groundingRowsFor(doc).forEach((r) => {
+    const reasons = Array.isArray(r.downgradeReasons) ? r.downgradeReasons.join(", ") : r.downgradeReasonText || "";
+    add("Claim Grounding", r.claimId || "", `${r.claimText || ""} | ${r.verification} | ${r.supportType} | ${reasons} | bridge=${r.inferenceBridge || ""} | audit=${r.auditNote || ""} | ${r.passageId || ""} | ${r.exactQuote || ""} | ${r.sourceUrl || ""} | ${Math.round((Number(r.matchScore) || 0) * 100)}% | indepRoots=${Number(r.independentRootSources) || 0}`);
   });
   return rows.join("\n");
 }

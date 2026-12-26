@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { normalizeOfficeDoc, officeDocFromClaimResult } from "../lib/officeSchema.js";
+import { CAP_REASONS } from "../lib/grounding.js";
 
 const MONO = "'Space Mono', monospace";
 
@@ -104,6 +105,28 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
   const missing = doc.missingSources || [];
   const evidence = doc.evidence || [];
   const lowDiversity = score < 35;
+  const groundingClaims = Array.isArray(doc.claims) ? doc.claims : Array.isArray(doc.groundedClaims) ? doc.groundedClaims : [];
+  const auditCounts = { VERIFIED: 0, PARTIAL: 0, UNVERIFIED: 0, downgraded: 0, reasons: {} };
+  if (groundingClaims.length) {
+    groundingClaims.forEach((cl) => {
+      const v = cl.verification || cl.verificationStatus || "UNVERIFIED";
+      if (auditCounts[v] !== undefined) auditCounts[v] += 1;
+      const rs = Array.isArray(cl.downgradeReasons) ? cl.downgradeReasons : [];
+      if (rs.length) auditCounts.downgraded += 1;
+      rs.forEach((code) => {
+        auditCounts.reasons[code] = (auditCounts.reasons[code] || 0) + 1;
+      });
+    });
+  } else {
+    auditCounts[verdict] = 1;
+    const derived = [];
+    if (doc.singleSourceEcho || doc.singleSourceDependency) derived.push("SINGLE_SOURCE_CLUSTER");
+    if (score < 35) derived.push("LOW_SOURCE_DIVERSITY");
+    if (derived.length) auditCounts.downgraded = 1;
+    derived.forEach((code) => {
+      auditCounts.reasons[code] = (auditCounts.reasons[code] || 0) + 1;
+    });
+  }
   const lineage = {
     totalSources: doc.totalSources ?? diversity.totalSources ?? evidence.length,
     distinctDomains:
@@ -290,6 +313,46 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
         <span style={{ fontFamily: MONO, fontSize: 9, color: "#64748b" }}>
           {isComplete ? "CHECK COMPLETE" : isRunning ? "RUNNING..." : ""}
         </span>
+      </div>
+
+      {/* Aggregate audit counts + reason breakdown */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          flexWrap: "wrap",
+          marginBottom: 12,
+          padding: "6px 8px",
+          borderRadius: 6,
+          border: "1px solid rgba(56,189,248,0.16)",
+          background: "rgba(5,10,20,0.45)",
+          fontFamily: MONO,
+          fontSize: 8,
+          color: "#94a3b8",
+        }}
+      >
+        <span style={{ color: "#10b981" }}>VERIFIED {auditCounts.VERIFIED}</span>
+        <span style={{ color: "#64748b" }}>·</span>
+        <span style={{ color: "#f59e0b" }}>PARTIAL {auditCounts.PARTIAL}</span>
+        <span style={{ color: "#64748b" }}>·</span>
+        <span style={{ color: "#ef4444" }}>UNVERIFIED {auditCounts.UNVERIFIED}</span>
+        <span style={{ color: "#64748b" }}>·</span>
+        <span style={{ color: "#fbbf24" }}>DOWNGRADED {auditCounts.downgraded}</span>
+        {Object.entries(auditCounts.reasons).map(([code, n]) => (
+          <span
+            key={code}
+            style={{
+              padding: "2px 6px",
+              borderRadius: 999,
+              border: `1px solid ${CAP_REASONS.has(code) ? "rgba(251,191,36,0.45)" : "rgba(239,68,68,0.45)"}`,
+              background: CAP_REASONS.has(code) ? "rgba(251,191,36,0.1)" : "rgba(239,68,68,0.1)",
+              color: CAP_REASONS.has(code) ? "#fbbf24" : "#ff6b8b",
+            }}
+          >
+            {code} ×{n}
+          </span>
+        ))}
       </div>
 
       {/* The claim */}

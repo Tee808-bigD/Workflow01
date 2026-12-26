@@ -119,6 +119,8 @@ export function useSwarmOrchestrator() {
   const [reasoningCollapsed, setReasoningCollapsed] = useState(true);
   const [verificationBadges, setVerificationBadges] = useState<any[]>([]);
   const [verificationClaims, setVerificationClaims] = useState<any[]>([]);
+  const [groundedClaims, setGroundedClaims] = useState<any[]>([]);
+  const [passages, setPassages] = useState<any[]>([]);
   const [sourceDiversityScore, setSourceDiversityScore] = useState<number | null>(null);
   const [researchDocument, setResearchDocument] = useState<any>(null);
   const [activeTab, setActiveTab] = useState("trace");
@@ -154,6 +156,8 @@ export function useSwarmOrchestrator() {
     setReasoningCollapsed(true);
     setVerificationBadges([]);
     setVerificationClaims([]);
+    setGroundedClaims([]);
+    setPassages([]);
     setSourceDiversityScore(null);
     setResearchDocument(null);
     setActiveTab("trace");
@@ -210,7 +214,15 @@ export function useSwarmOrchestrator() {
         });
       }
     }
-    if (event === "document") setResearchDocument(payload);
+    if (event === "grounding") {
+      setGroundedClaims(payload.claims || []);
+      setPassages(payload.passages || []);
+    }
+    if (event === "document") {
+      setResearchDocument(payload);
+      if (Array.isArray(payload?.groundedClaims)) setGroundedClaims(payload.groundedClaims);
+      if (Array.isArray(payload?.passages)) setPassages(payload.passages);
+    }
     if (event === "claim_result") setClaimResult(payload);
     if (event === "office_doc") setOfficeDoc(payload);
     if (event === "agent_status") {
@@ -397,6 +409,8 @@ export function useSwarmOrchestrator() {
     reasoningCollapsed, setReasoningCollapsed,
     verificationBadges, setVerificationBadges,
     verificationClaims, setVerificationClaims,
+    groundedClaims, setGroundedClaims,
+    passages, setPassages,
     sourceDiversityScore, setSourceDiversityScore,
     researchDocument, setResearchDocument,
     activeTab, setActiveTab,

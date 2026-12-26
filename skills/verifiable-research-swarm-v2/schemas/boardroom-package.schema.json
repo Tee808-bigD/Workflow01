@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OfficeDocumentPackage",
+  "type": "object",
+  "required": ["meta", "executiveSummary", "claims", "sources", "metrics"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["title", "question", "generatedAt", "model", "classification"],
+      "properties": {
+        "title": { "type": "string" },
+        "question": { "type": "string" },
+        "generatedAt": { "type": "string" },
+        "model": { "type": "string" },
+        "classification": { "enum": ["INTERNAL", "PUBLIC", "DRAFT"] }
+      }
+    },
+    "executiveSummary": {
+      "type": "object",
+      "required": ["bottomLine", "keyTakeaways", "confidenceScore", "sourceDiversityScore", "verdict"],
+      "properties": {
+        "bottomLine": { "type": "string" },
+        "keyTakeaways": { "type": "array", "items": { "type": "string" } },
+        "confidenceScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "sourceDiversityScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "verdict": { "enum": ["VERIFIED", "PARTIAL", "UNVERIFIED"] },
+        "publishGuidance": { "type": "string" }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claimId", "claimText", "supportType", "verification", "passages", "downgradeReasons"],
+        "properties": {
+          "claimId": { "type": "string" },
+          "claimText": { "type": "string" },
+          "supportType": { "enum": ["DIRECT", "INFERENCE", "UNSUPPORTED"] },
+          "verification": { "enum": ["VERIFIED", "PARTIAL", "UNVERIFIED"] },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 100 },
+          "impact": { "enum": ["HIGH", "MEDIUM", "LOW"] },
+          "passages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["passageId", "exactQuote", "matched", "matchScore"],
+              "properties": {
+                "passageId": { "type": "string" },
+                "exactQuote": { "type": "string" },
+                "matched": { "type": "boolean" },
+                "matchScore": { "type": "number" },
+                "matchedSpan": {
+                  "type": "object",
+                  "properties": { "start": { "type": "number" }, "end": { "type": "number" } }
+                },
+                "url": { "type": "string" }
+              }
+            }
+          },
+          "inferenceBridge": {
+            "type": "object",
+            "properties": {
+              "premiseIds": { "type": "array", "items": { "type": "string" } },
+              "bridgeAssumption": { "type": "string" },
+              "assumptionGrounded": { "type": "boolean" },
+              "conclusion": { "type": "string" }
+            }
+          },
+          "provenanceClusters": { "type": "array", "items": { "type": "string" } },
+          "independentRootSources": { "type": "number" },
+          "downgradeReasons": { "type": "array", "items": { "type": "string" } },
+          "auditNote": { "type": "string" }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "url", "domain", "verification"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "domain": { "type": "string" },
+          "snippet": { "type": "string" },
+          "verification": { "enum": ["VERIFIED", "PARTIAL", "UNVERIFIED"] },
+          "clusterId": { "type": "string" },
+          "isRoot": { "type": "boolean" },
+          "publishedAt": { "type": "string" }
+        }
+      }
+    },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["url", "caption", "sourceUrl"],
+        "properties": {
+          "url": { "type": "string" },
+          "thumbnailUrl": { "type": "string" },
+          "caption": { "type": "string" },
+          "alt": { "type": "string" },
+          "sourceUrl": { "type": "string" },
+          "license": { "type": "string" }
+        }
+      }
+    },
+    "recommendations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "rationale", "priority", "nextSteps"],
+        "properties": {
+          "title": { "type": "string" },
+          "rationale": { "type": "string" },
+          "priority": { "enum": ["HIGH", "MEDIUM", "LOW"] },
+          "nextSteps": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "riskRegister": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "risk": { "type": "string" },
+          "likelihood": { "enum": ["LOW", "MED", "HIGH"] },
+          "severity": { "enum": ["LOW", "MED", "HIGH"] },
+          "mitigation": { "type": "string" }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "required": ["totalSources", "distinctDomains", "independentRootSources", "sourceDiversityScore"],
+      "properties": {
+        "totalSources": { "type": "number" },
+        "distinctDomains": { "type": "number" },
+        "independentRootSources": { "type": "number" },
+        "dependencyRatio": { "type": "number" },
+        "sourceDiversityScore": { "type": "number" },
+        "singleSourceEcho": { "type": "boolean" },
+        "totalLatencyMs": { "type": "number" },
+        "totalTokens": { "type": "number" }
+      }
+    }
+  }
+}

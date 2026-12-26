@@ -1,0 +1,24 @@
+{
+  "meta": { "title": "Gates/WHO Depopulation Claim Check", "question": "Are Bill Gates and WHO orchestrating depopulation via vaccines?", "generatedAt": "2026-12-26T10:00:00Z", "model": "qwen/qwen4-35b-a3b", "classification": "DRAFT" },
+  "executiveSummary": {
+    "bottomLine": "UNVERIFIED. The claim misinterprets a real 2010 TED Talk quote and falsely attributes a 2011 newspaper article to Bill Gates.",
+    "keyTakeaways": ["2010 TED Talk quote exists but discussed slowing population growth via child survival, not killing.", "2011 Sovereign Independent article was written by Rachel Windeer, not Gates."],
+    "confidenceScore": 88,
+    "sourceDiversityScore": 72,
+    "verdict": "UNVERIFIED",
+    "publishGuidance": "DO NOT PUBLISH CLAIM AS FACT — report as debunked conspiracy theory."
+  },
+  "claims": [
+    {
+      "claimId": "c_1",
+      "claimText": "Bill Gates called for depopulation via vaccines.",
+      "supportType": "UNSUPPORTED",
+      "verification": "UNVERIFIED",
+      "passages": [{ "passageId": "p_1", "exactQuote": "depopulation through forced vaccination", "matched": false, "matchScore": 0.12 }],
+      "downgradeReasons": ["QUOTE_NOT_FOUND_IN_PASSAGE"],
+      "auditNote": "Quote does not appear in primary TED Talk transcript; originates from misattributed secondary article."
+    }
+  ],
+  "sources": [],
+  "metrics": { "totalSources": 6, "distinctDomains": 5, "independentRootSources": 2, "sourceDiversityScore": 72, "singleSourceEcho": false }
+}

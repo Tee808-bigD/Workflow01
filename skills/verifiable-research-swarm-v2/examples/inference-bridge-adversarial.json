@@ -1,0 +1,20 @@
+{
+  "claimId": "c_14",
+  "claimText": "Remote work permanently reduces city-center commercial property demand.",
+  "supportType": "INFERENCE",
+  "verification": "PARTIAL",
+  "passages": [
+    { "passageId": "p_4_2", "exactQuote": "office occupancy in the central district fell 31% between 2019 and 2023", "matched": true, "matchScore": 0.99, "url": "https://example.org/report" },
+    { "passageId": "p_7_1", "exactQuote": "hybrid policies remained common among surveyed firms in 2024", "matched": true, "matchScore": 0.97, "url": "https://example.net/survey" }
+  ],
+  "inferenceBridge": {
+    "premiseIds": ["p_4_2", "p_7_1"],
+    "bridgeAssumption": "Hybrid policies observed in 2024 will persist indefinitely and directly dictate long-term property demand.",
+    "assumptionGrounded": false,
+    "conclusion": "Remote work permanently reduces city-center commercial property demand."
+  },
+  "provenanceClusters": ["cluster_a", "cluster_b"],
+  "independentRootSources": 2,
+  "downgradeReasons": ["BRIDGE_HIDDEN_PREMISE", "BRIDGE_ASSUMPTION_UNGROUNDED", "SCOPE_OR_MODALITY_UPGRADE"],
+  "auditNote": "Both quotes matched verbatim, but bridge assumes indefinite persistence and direct causality not stated in either passage; 'permanently reduces' upgrades modality."
+}

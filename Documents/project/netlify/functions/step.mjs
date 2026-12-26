@@ -5,6 +5,13 @@ import {
   applyOfficeExtras,
   parseOfficeExtras,
 } from "../../src/lib/officeSchema.js";
+import {
+  buildPassageStore,
+  verifyGroundedClaims,
+  claimGroundingRows,
+  formatInferenceBridge,
+  DOWNGRADE_CODES,
+} from "../../src/lib/grounding.js";
 
 const NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 // Fast NVIDIA NIM model. Override with NVIDIA_MODEL if you want another one.
@@ -1195,6 +1202,147 @@ async function buildOfficeExtras({ question, researchResults, verificationData, 
   }
 }
 
+// ─── Deterministic claim-to-passage grounding ─────────────────
+const GROUNDING_SYSTEM = `You are the Synthesizer grounding pass. Read the research findings and the numbered passages. Return ONLY valid JSON (no markdown, no prose) with this exact shape:
+{"claims":[{"claimId":"C1","claimText":"...","supportType":"DIRECT"|"INFERENCE"|"UNSUPPORTED","passages":[{"passageId":"P1","exactQuote":"..."}],"inferenceBridge":{"premiseIds":["P1","P2"],"bridgeAssumption":"the unstated rule the bridge relies on","assumptionGrounded":false,"conclusion":"..."},"confidence":0.0}]}
+Rules:
+- Write each key claim from the findings (max 8 claims).
+- DIRECT requires at least 1 passage. exactQuote must be copied VERBATIM from that passage text (minimum 5 words).
+- INFERENCE requires at least 2 premise passages (distinct passageIds), each with a verbatim exactQuote, plus an inferenceBridge object with premiseIds, bridgeAssumption, assumptionGrounded (true only if a cited passage states that rule), and conclusion.
+- Do not upgrade scope or modality: keep 'some/may/associated/in animals' as written; never turn it into 'all/will/causes/permanently/in humans'.
+- UNSUPPORTED means no passage supports the claim; passages must be [].
+- Only use passageIds from the provided list. Never invent passageIds or quotes.
+- confidence is a number from 0 to 1.`;
+
+async function extractGroundedClaims({ question, researchResults, passages, lineage, emit, signal }) {
+  const startedAt = Date.now();
+  if (!passages.length) return { claims: [], usage: {}, latencyMs: 0, ok: false };
+  const passageList = passages
+    .map((p) => `[${p.passageId}] (${p.domain}) ${String(p.text).slice(0, 600)}`)
+    .join("\n");
+  const findingsDigest = researchResults
+    .map((r, i) => `Finding ${i + 1}: ${r.subtask || ""}\n${String(r.content || "").slice(0, 900)}`)
+    .join("\n\n");
+  const messages = [
+    { role: "system", content: GROUNDING_SYSTEM },
+    {
+      role: "user",
+      content: `Question: ${question}\n\nPassages (passageId + text):\n${passageList}\n\nResearch findings:\n${findingsDigest}`,
+    },
+  ];
+  try {
+    const out = await completeJSON(messages, {
+      thinking: false,
+      deepThinking: false,
+      max_tokens: 1400,
+      temperature: 0.2,
+      agent: "synthesizer_claims",
+      emit,
+      signal,
+    });
+    const parsed = parseJSON(out.content);
+    const rawClaims = Array.isArray(parsed?.claims) ? parsed.claims : Array.isArray(parsed) ? parsed : [];
+    const { claims, summary } = verifyGroundedClaims({ claims: rawClaims.slice(0, 8), passages, lineage });
+    if (emit) {
+      emit("trace", {
+        agent: "synthesizer",
+        text: `Claim grounding pass: ${claims.length} claim(s) checked (${claims.filter((c) => c.supportType === "DIRECT").length} direct, ${claims.filter((c) => c.supportType === "INFERENCE").length} inference, ${claims.filter((c) => c.supportType === "UNSUPPORTED").length} unsupported).`,
+      });
+    }
+    return { claims, summary, usage: out.usage || {}, latencyMs: Date.now() - startedAt, ok: claims.length > 0 };
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    if (emit) emit("trace", { agent: "synthesizer", text: `Claim grounding pass failed (${err?.message || err}); no grounded claims extracted.` });
+    return { claims: [], summary: null, usage: {}, latencyMs: Date.now() - startedAt, ok: false };
+  }
+}
+
+// Counterexample verification prompt: plausible world where premises + bridge hold but claim is false.
+async function checkInferenceCounterexamples({ claims, passages, emit, signal }) {
+  const inferenceClaims = (claims || []).filter(
+    (c) => c && (c.supportType === "INFERENCE" || c.requestedSupportType === "INFERENCE") && Array.isArray(c.passages) && c.passages.length
+  );
+  if (!inferenceClaims.length) return { usage: {}, checked: 0 };
+  const passageMap = new Map((passages || []).map((p) => [p.passageId, p]));
+  const payloadClaims = inferenceClaims.slice(0, 5).map((c) => ({
+    claimId: c.claimId,
+    claimText: c.claimText,
+    supportType: c.supportType,
+    inferenceBridge: formatInferenceBridge(c.inferenceBridge),
+    passages: (c.passages || []).map((p) => ({
+      passageId: p.passageId,
+      exactQuote: p.exactQuote,
+      matched: p.matched,
+      url: p.sourceUrl || p.url || "",
+      passageText: String(passageMap.get(p.passageId)?.text || p.passageText || "").slice(0, 500),
+    })),
+  }));
+  const messages = [
+    {
+      role: "system",
+      content:
+        'You are a strict logic auditor. For each inference claim, decide whether a plausible world exists where the cited passages and the inferenceBridge hold but the claimText is false. Look for hidden empirical premises, non-sequiturs, correlation treated as causation, scope/modality upgrades (some->all, may->will, animals->humans, short-term->permanent), and quantifier upgrades. Return ONLY valid JSON: {"results":[{"claimId":"C1","counterexampleFound":true|false,"explanation":"short reason"}]}.',
+    },
+    { role: "user", content: `Claims to audit:\n${JSON.stringify(payloadClaims)}` },
+  ];
+  try {
+    const out = await completeJSON(messages, {
+      thinking: false,
+      deepThinking: false,
+      max_tokens: 700,
+      temperature: 0.1,
+      agent: "synthesizer_claims",
+      emit,
+      signal,
+    });
+    const parsed = parseJSON(out.content);
+    const results = Array.isArray(parsed?.results) ? parsed.results : [];
+    let checked = 0;
+    for (const r of results) {
+      const target = inferenceClaims.find((c) => c.claimId === r?.claimId);
+      if (!target) continue;
+      checked++;
+      if (r?.counterexampleFound) {
+        const reasons = Array.isArray(target.downgradeReasons) ? target.downgradeReasons : [];
+        if (!reasons.includes(DOWNGRADE_CODES.COUNTEREXAMPLE_FOUND)) reasons.push(DOWNGRADE_CODES.COUNTEREXAMPLE_FOUND);
+        if (!reasons.includes(DOWNGRADE_CODES.BRIDGE_NON_SEQUITUR)) reasons.push(DOWNGRADE_CODES.BRIDGE_NON_SEQUITUR);
+        target.downgradeReasons = reasons;
+        target.verification = "PARTIAL";
+        target.verificationStatus = "PARTIAL";
+        target.provenanceCapped = true;
+        const note = String(r?.explanation || "").trim().slice(0, 300);
+        target.auditNote = `${target.auditNote ? `${target.auditNote} ` : ""}${note || "Counterexample check found a plausible world where premises hold but the claim is false."}`;
+      }
+    }
+    return { usage: out.usage || {}, checked };
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    if (emit) emit("trace", { agent: "synthesizer", text: `Counterexample check skipped (${err?.message || err}).` });
+    return { usage: {}, checked: 0 };
+  }
+}
+
+function summarizeGrounding(claims) {
+  const reasonBreakdown = {};
+  (claims || []).forEach((c) => {
+    (c.downgradeReasons || []).forEach((code) => {
+      reasonBreakdown[code] = (reasonBreakdown[code] || 0) + 1;
+    });
+  });
+  return {
+    total: (claims || []).length,
+    direct: (claims || []).filter((c) => c.supportType === "DIRECT").length,
+    inference: (claims || []).filter((c) => c.supportType === "INFERENCE").length,
+    unsupported: (claims || []).filter((c) => c.supportType === "UNSUPPORTED").length,
+    flagged: (claims || []).filter((c) => c.flagged).length,
+    verified: (claims || []).filter((c) => c.verification === "VERIFIED").length,
+    partial: (claims || []).filter((c) => c.verification === "PARTIAL").length,
+    unverified: (claims || []).filter((c) => c.verification === "UNVERIFIED").length,
+    downgraded: (claims || []).filter((c) => (c.downgradeReasons || []).length > 0).length,
+    reasonBreakdown,
+  };
+}
+
 async function handleSynthesize(payload, emit, signal) {
   const question = String(payload?.question || "").trim();
   const deepThinking = !!payload?.deepThinking;
@@ -1208,6 +1356,12 @@ async function handleSynthesize(payload, emit, signal) {
   const allSources = researchResults.flatMap((r) => r.sources || []);
   const verificationData = computeVerification(allSources, isPartial);
   const claimVerification = verifyClaims(researchResults);
+
+  // Passage store: persist every fetched snippet/chunk with deterministic IDs.
+  const passages = buildPassageStore(allSources);
+  const compactPassages = passages
+    .map((p) => `[${p.passageId}] (${p.domain}) ${String(p.text).slice(0, 400)}`)
+    .join("\n");
 
   // Source independence / provenance lineage: many articles can repeat one origin.
   const supportByUrl = new Map();
@@ -1278,9 +1432,11 @@ async function handleSynthesize(payload, emit, signal) {
   emit("agent_status", { agent: "verifier", status: "done" });
 
   const partialNote = isPartial ? "\n\nNOTE: This is a PARTIAL run — some researchers failed. Base the report only on available findings and mark overall confidence as PARTIAL where appropriate." : "";
+  const claimSchemaRule =
+    " Every key claim must be grounded in the provided passage list. Claims use this strict schema: { claimId, claimText, supportType: \"DIRECT\"|\"INFERENCE\"|\"UNSUPPORTED\", passages: [{ passageId, exactQuote }], inferenceBridge?, confidence }. DIRECT needs >=1 verbatim passage quote. INFERENCE needs >=2 premise passages plus an explicit inferenceBridge. Claims without a matching passage must be marked UNSUPPORTED.";
   const synthSystemPrompt = deepThinking
-    ? "You are a senior research director writing a decision-grade report for an executive audience. Merge ALL research outputs into a rigorous, complete Markdown report. Preserve concrete facts, numbers, dates, names, mechanisms, and source domains from the findings; do not drop material evidence. Use this structure: 1) Executive Summary (bottom line up front), 2) Key Findings by theme, each with a verification badge (✅ VERIFIED = 2+ independent domains support it, ⚠️ PARTIAL = 1 source supports it, sources conflict, or single-source dependency, ❌ UNVERIFIED = no cited support), 3) Evidence & Source Independence (total sources, distinct domains, independent root sources, dependency ratio; call out single-source dependency if present), 4) Tradeoffs & Risks, 5) Methodology & Limitations, 6) Open Questions, 7) Suggested Next Steps. Use clear headings, short paragraphs, and tables where useful. Never mark a claim VERIFIED if the cited source does not support it or if independent root sources <= 1. Include a 'Source Diversity' note." + (isPartial ? " Mark the report as PARTIAL where data is missing." : "")
-    : "You are the Synthesizer agent. Merge the research outputs into a well-structured Markdown report. For each key claim, add a verification badge: ✅ VERIFIED (2+ cited domains support the claim), ⚠️ PARTIAL (1 cited source supports it or sources conflict), or ❌ UNVERIFIED (no cited source, or the cited source does not support it). Never mark a claim VERIFIED if the cited source does not support it. Include a 'Source Diversity' note. Format: Executive Summary, Key Findings by theme (with badges), Tradeoffs/Caveats, Suggested Next Steps." + (isPartial ? " Mark the report as PARTIAL where data is missing." : "");
+    ? "You are a senior research director writing a decision-grade report for an executive audience. Merge ALL research outputs into a rigorous, complete Markdown report. Preserve concrete facts, numbers, dates, names, mechanisms, and source domains from the findings; do not drop material evidence. Use this structure: 1) Executive Summary (bottom line up front), 2) Key Findings by theme, each with a verification badge (✅ VERIFIED = 2+ independent domains support it, ⚠️ PARTIAL = 1 source supports it, sources conflict, or single-source dependency, ❌ UNVERIFIED = no cited support), 3) Evidence & Source Independence (total sources, distinct domains, independent root sources, dependency ratio; call out single-source dependency if present), 4) Tradeoffs & Risks, 5) Methodology & Limitations, 6) Open Questions, 7) Suggested Next Steps. Use clear headings, short paragraphs, and tables where useful. Never mark a claim VERIFIED if the cited source does not support it or if independent root sources <= 1. Include a 'Source Diversity' note." + claimSchemaRule + (isPartial ? " Mark the report as PARTIAL where data is missing." : "")
+    : "You are the Synthesizer agent. Merge the research outputs into a well-structured Markdown report. For each key claim, add a verification badge: ✅ VERIFIED (2+ cited domains support the claim), ⚠️ PARTIAL (1 cited source supports it or sources conflict), or ❌ UNVERIFIED (no cited source, or the cited source does not support it). Never mark a claim VERIFIED if the cited source does not support it. Include a 'Source Diversity' note. Format: Executive Summary, Key Findings by theme (with badges), Tradeoffs/Caveats, Suggested Next Steps." + claimSchemaRule + (isPartial ? " Mark the report as PARTIAL where data is missing." : "");
   const synthMessages = [
     {
       role: "system",
@@ -1288,7 +1444,7 @@ async function handleSynthesize(payload, emit, signal) {
     },
     {
       role: "user",
-      content: `Question: ${question}${partialNote}\n\nTrust Score: ${verificationData.score}/100\nSource Diversity: ${verificationData.diversity}%\nEcho Chamber: ${verificationData.echoChamber}\nIndependent Root Sources: ${lineage.independentRootSources} of ${lineage.totalSources} source(s) across ${lineage.distinctDomains} domain(s)\n${lineage.singleSourceDependency ? `SINGLE-SOURCE DEPENDENCY: ${lineage.dependencyWarning}. ${lineage.editorGuidance} Do NOT mark the overall report VERIFIED.` : ""}\nDomains: ${verificationData.domains.join(", ")}\nBadges: ${allBadges.map((b) => `${b.status}: ${b.claim}`).join("; ")}\nClaim check: ${claimCounts.VERIFIED} verified, ${claimCounts.PARTIAL} partial, ${claimCounts.UNVERIFIED} unverified\n\nResearch findings:\n${researchResults.map((r) => `### [${r.type.toUpperCase()}] Sub-task ${r.index}: ${r.subtask}\n${r.content}\nSources: ${(r.sources || []).map((s) => s.domain).join(", ")}`).join("\n\n")}`,
+      content: `Question: ${question}${partialNote}\n\nTrust Score: ${verificationData.score}/100\nSource Diversity: ${verificationData.diversity}%\nEcho Chamber: ${verificationData.echoChamber}\nIndependent Root Sources: ${lineage.independentRootSources} of ${lineage.totalSources} source(s) across ${lineage.distinctDomains} domain(s)\n${lineage.singleSourceDependency ? `SINGLE-SOURCE DEPENDENCY: ${lineage.dependencyWarning}. ${lineage.editorGuidance} Do NOT mark the overall report VERIFIED.` : ""}\nDomains: ${verificationData.domains.join(", ")}\nBadges: ${allBadges.map((b) => `${b.status}: ${b.claim}`).join("; ")}\nClaim check: ${claimCounts.VERIFIED} verified, ${claimCounts.PARTIAL} partial, ${claimCounts.UNVERIFIED} unverified\n\nPassages (passageId + text; cite these exact passageIds):\n${compactPassages || "No passages available."}\n\nResearch findings:\n${researchResults.map((r) => `### [${r.type.toUpperCase()}] Sub-task ${r.index}: ${r.subtask}\n${r.content}\nSources: ${(r.sources || []).map((s) => s.domain).join(", ")}`).join("\n\n")}`,
     },
   ];
 
@@ -1307,11 +1463,28 @@ async function handleSynthesize(payload, emit, signal) {
     return { extras: null, usage: {}, latencyMs: 0, ok: false };
   });
 
+  const groundingPromise = extractGroundedClaims({
+    question,
+    researchResults,
+    passages,
+    lineage,
+    emit,
+    signal,
+  }).catch((err) => {
+    if (err?.name === "AbortError") throw err;
+    return { claims: [], usage: {}, latencyMs: 0, ok: false };
+  });
+
   const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: deepThinking ? 2200 : 750, temperature: deepThinking ? 0.3 : 0.4, agent: "synthesizer", emit, signal }, emit, signal);
   const synthText = synthOut.text;
   const synthUsage = synthOut.usage || {};
   const synthLatencyMs = Date.now() - synStart;
   const docArch = await docArchPromise;
+  const grounding = await groundingPromise;
+  const groundedClaims = grounding.claims || [];
+  const counterexample = await checkInferenceCounterexamples({ claims: groundedClaims, passages, emit, signal });
+  const groundingSummary = summarizeGrounding(groundedClaims);
+  emit("grounding", { claims: groundedClaims, passages, summary: groundingSummary });
 
   emit("agent_status", { agent: "synthesizer", status: "done", latencyMs: synthLatencyMs });
   emit("trace", { agent: "system", text: "Generating structured research document..." });
@@ -1333,7 +1506,8 @@ async function handleSynthesize(payload, emit, signal) {
   const plannerUsage = payload?.plannerUsage || {};
   const researcherTokens = researchResults.reduce((sum, r) => sum + countTokens(r.usage), 0);
   const docArchTokens = countTokens(docArch.usage);
-  const totalTokens = countTokens(plannerUsage) + researcherTokens + countTokens(synthUsage) + docArchTokens;
+  const groundingTokens = countTokens(grounding.usage) + countTokens(counterexample.usage);
+  const totalTokens = countTokens(plannerUsage) + researcherTokens + countTokens(synthUsage) + docArchTokens + groundingTokens;
   const totalLatencyMs = Date.now() - (Number(payload?.start) || synStart);
   const plannerLatencyMs = Number(payload?.plannerLatencyMs || 0);
   const perAgentLatencyMs = {
@@ -1341,6 +1515,7 @@ async function handleSynthesize(payload, emit, signal) {
     ...Object.fromEntries(researchResults.map((r) => [`researcher_${r.index}`, r.latencyMs || 0])),
     synthesizer: synthLatencyMs,
     document_architect: docArch.latencyMs || 0,
+    claim_grounding: grounding.latencyMs || 0,
   };
   const recommendations = buildRecommendations({ question, researchResults, verificationData, claimVerification, isPartial });
 
@@ -1357,14 +1532,23 @@ async function handleSynthesize(payload, emit, signal) {
     generatedAt: new Date().toISOString(),
     model: MODEL,
     summary: synthText.slice(0, deepThinking ? 5000 : 800),
-    findings: researchResults.map((r, i) => ({
-      heading: `Research ${i + 1}: ${r.subtask}`,
-      body: r.content,
-      verification: statusByResult.get(r.index) || "UNVERIFIED",
-      sourceUrls: (r.sources || []).map((s) => s.url),
-    })),
+    findings: researchResults.map((r, i) => {
+      const urls = new Set((r.sources || []).map((s) => s.url));
+      const findingClaims = groundedClaims.filter((c) => (c.passages || []).some((p) => p.matched && urls.has(p.sourceUrl)));
+      return {
+        heading: `Research ${i + 1}: ${r.subtask}`,
+        body: r.content,
+        verification: statusByResult.get(r.index) || "UNVERIFIED",
+        sourceUrls: (r.sources || []).map((s) => s.url),
+        claims: findingClaims,
+      };
+    }),
     images: researchImages,
     sources: researchSources,
+    passages,
+    groundedClaims,
+    groundingRows: claimGroundingRows(groundedClaims),
+    groundingSummary,
     recommendations,
     lineageClusters,
     dependencyWarning: lineage.dependencyWarning,
@@ -1391,6 +1575,7 @@ async function handleSynthesize(payload, emit, signal) {
   officeBase.executiveSummary.verdict = capVerdictForLineage(officeBase.executiveSummary.verdict, lineage);
   officeBase.lineage = { ...lineageMetrics };
   officeBase.lineageClusters = lineageClusters;
+  officeBase.grounding = claimGroundingRows(groundedClaims);
   const officeDoc = applyOfficeExtras(officeBase, docArch.extras);
   officeDoc.executiveSummary.verdict = capVerdictForLineage(officeDoc.executiveSummary.verdict, lineage);
   officeDoc.lineage = { ...lineageMetrics };
@@ -1408,6 +1593,7 @@ async function handleSynthesize(payload, emit, signal) {
       researchers: researcherTokens,
       synthesizer: countTokens(synthUsage),
       document_architect: docArchTokens,
+      claim_grounding: groundingTokens,
     },
     estimatedCostUsd: 0,
     perAgentLatencyMs,
@@ -2190,7 +2376,7 @@ async function handleClaimCheck(payload, emit, signal) {
 }
 
 // ─── Request protection ──────────────────────────────────────
-const MAX_BODY_BYTES = 16 * 1024;
+const MAX_BODY_BYTES = 512 * 1024;
 const RATE_LIMIT_MAX = 20;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const rateBuckets = new Map();
@@ -2296,6 +2482,9 @@ export {
   capVerdictForLineage,
   CLAIM_GUIDANCE,
   verifyClaims,
+  buildPassageStore,
+  verifyGroundedClaims,
+  claimGroundingRows,
   buildRecommendations,
   claimSupportScore,
   splitClaims,

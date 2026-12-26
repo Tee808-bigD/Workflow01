@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "node server.mjs",
-    "test": "node --test tests/search.test.mjs tests/verification.test.mjs tests/handler.test.mjs tests/run-flow.test.mjs tests/provenance.test.mjs"
+    "test": "node --test tests/search.test.mjs tests/verification.test.mjs tests/handler.test.mjs tests/run-flow.test.mjs tests/provenance.test.mjs tests/grounding.test.mjs"
   },
   "dependencies": {
     "@reactflow/core": "^11.11.4",

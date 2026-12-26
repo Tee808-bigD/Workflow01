@@ -1,6 +1,7 @@
 // Shared OfficeDocumentPackage schema (zod) + deterministic builders.
 // Used by the backend (Netlify function) and the frontend (exporters, preview).
 import { z } from "zod";
+import { claimGroundingRows } from "./grounding.js";
 
 export const LOW_DIVERSITY_WARNING =
   "Low source diversity — verify independently before publishing.";
@@ -45,6 +46,10 @@ const FindingSchema = z.object({
   detail: str.default(""),
   status: enumOf(VERDICTS, "UNVERIFIED"),
   impact: enumOf(LEVELS, "MEDIUM"),
+  supportType: str.default(""),
+  downgradeReasons: strArr,
+  quoteMatchScore: z.coerce.number().catch(0),
+  independentRootSources: z.coerce.number().catch(0),
   evidence: z.array(EvidenceSchema).catch([]),
   images: z.array(ImageSchema).catch([]).optional(),
 });
@@ -71,6 +76,25 @@ const RecommendationSchema = z.object({
   rationale: str.default(""),
   priority: enumOf(LEVELS, "MEDIUM"),
   nextSteps: strArr,
+});
+
+const GroundingRowSchema = z.object({
+  claimId: str.default(""),
+  claimText: str.default(""),
+  passageId: str.default(""),
+  exactQuote: str.default(""),
+  sourceUrl: str.default(""),
+  supportType: str.default(""),
+  verification: str.default(""),
+  badge: str.default(""),
+  downgradeReasons: strArr,
+  downgradeReasonText: str.default(""),
+  independentRootSources: z.coerce.number().catch(0),
+  inferenceBridge: str.default(""),
+  auditNote: str.default(""),
+  verifierStatus: str.default(""),
+  matchScore: z.coerce.number().catch(0),
+  flag: str.default(""),
 });
 
 const SourceSchema = z.object({
@@ -185,6 +209,7 @@ export const OfficeDocSchema = z.object({
   recommendations: z.array(RecommendationSchema).catch([]),
   sources: z.array(SourceSchema).catch([]),
   lineageClusters: z.array(LineageClusterSchema).catch([]),
+  grounding: z.array(GroundingRowSchema).catch([]),
   lineage: LineageSchema,
   metrics: MetricsSchema.optional(),
 });
@@ -346,6 +371,7 @@ export function normalizeOfficeDoc(raw) {
     recommendations: [],
     sources: [],
     lineageClusters: [],
+    grounding: [],
     lineage: { ...DEFAULT_LINEAGE },
   });
 }
@@ -357,6 +383,9 @@ function finalizeOfficeDoc(doc) {
     ...f,
     id: f.id || `F${i + 1}`,
     claim: f.claim || `Finding ${i + 1}`,
+    downgradeReasons: Array.isArray(f.downgradeReasons) ? f.downgradeReasons : [],
+    quoteMatchScore: clampScore((Number(f.quoteMatchScore) || 0) * 100) / 100,
+    independentRootSources: Number(f.independentRootSources) || 0,
     evidence: (f.evidence || []).filter((e) => e && (e.title || e.url)),
     images: (f.images || []).filter((im) => im && safeHttpUrl(im.url)),
   }));
@@ -369,6 +398,16 @@ function finalizeOfficeDoc(doc) {
     ...r,
     initiativeOrClaim: r.initiativeOrClaim || "Untitled",
     confidence: clampScore(r.confidence),
+  }));
+  doc.grounding = (doc.grounding || []).map((g) => ({
+    ...g,
+    downgradeReasons: Array.isArray(g.downgradeReasons) ? g.downgradeReasons : [],
+    downgradeReasonText: g.downgradeReasonText || (Array.isArray(g.downgradeReasons) ? g.downgradeReasons.join(", ") : ""),
+    independentRootSources: Number(g.independentRootSources) || 0,
+    inferenceBridge: g.inferenceBridge || "",
+    auditNote: g.auditNote || "",
+    matchScore: Math.max(0, Math.min(1, Number(g.matchScore) || 0)),
+    sourceUrl: safeHttpUrl(g.sourceUrl) || g.sourceUrl || "",
   }));
   doc.lineage = doc.lineage || { ...DEFAULT_LINEAGE };
   doc.lineage.dependencyRatio = Math.max(0, Math.min(1, Number(doc.lineage.dependencyRatio) || 0));
@@ -501,12 +540,35 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
       }));
     const status = VERDICTS.includes(f.verification) ? f.verification : "UNVERIFIED";
     const impact = urls.length >= 3 ? "HIGH" : urls.length === 2 ? "MEDIUM" : "LOW";
+    const gClaims = Array.isArray(f.claims) ? f.claims : [];
+    const gSupportTypes = [...new Set(gClaims.map((c) => c.supportType).filter(Boolean))];
+    const gSupportType =
+      gSupportTypes.length === 1
+        ? gSupportTypes[0]
+        : gSupportTypes.includes("INFERENCE")
+          ? "INFERENCE"
+          : gSupportTypes.includes("DIRECT")
+            ? "DIRECT"
+            : gSupportTypes.includes("UNSUPPORTED")
+              ? "UNSUPPORTED"
+              : "";
+    const gReasons = [...new Set(gClaims.flatMap((c) => (Array.isArray(c.downgradeReasons) ? c.downgradeReasons : [])))];
+    const gMatchScore = gClaims.length
+      ? Math.round((gClaims.reduce((sum, c) => sum + (Number(c.verifierScore) || 0), 0) / gClaims.length) * 100) / 100
+      : 0;
+    const gIndependentRoots = gClaims.length
+      ? Math.max(...gClaims.map((c) => Number(c.independentRootSources) || 0))
+      : 0;
     return {
       id: `F${i + 1}`,
       claim: String(f.heading || `Finding ${i + 1}`).slice(0, 200),
       detail: String(f.body || "").slice(0, detailLimit),
       status,
       impact,
+      supportType: gSupportType,
+      downgradeReasons: gReasons,
+      quoteMatchScore: gMatchScore,
+      independentRootSources: gIndependentRoots,
       evidence,
       images,
     };
@@ -569,6 +631,9 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
   );
 
   const lineageData = lineageFieldsFromDoc(doc, sources);
+  const grounding = Array.isArray(doc.groundingRows) && doc.groundingRows.length
+    ? doc.groundingRows
+    : claimGroundingRows(Array.isArray(doc.groundedClaims) ? doc.groundedClaims : []);
   return finalizeOfficeDoc({
     meta: {
       title: `Research Brief: ${question.slice(0, 90) || "Untitled"}`,
@@ -589,6 +654,7 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
     riskRegister,
     recommendations: recs,
     sources,
+    grounding,
     ...lineageData,
     metrics: {
       totalLatencyMs: Number(metrics.totalLatencyMs || 0),
@@ -724,6 +790,7 @@ export function officeDocFromClaimResult(claim) {
     riskRegister,
     recommendations,
     sources,
+    grounding: [],
     ...lineageData,
     metrics: {
       totalLatencyMs: Number(doc.metrics?.totalLatencyMs || 0),
