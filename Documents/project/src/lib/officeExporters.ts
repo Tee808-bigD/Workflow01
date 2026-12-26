@@ -24,7 +24,7 @@ import pptxgen from "pptxgenjs";
 import fileSaver from "file-saver";
 
 const saveAs: (blob: Blob, name: string) => void = (fileSaver as any).saveAs || (fileSaver as any);
-import { normalizeOfficeDoc, officeWarning, safeHttpUrl } from "./officeSchema.js";
+import { normalizeOfficeDoc, officeWarning, lineageWarning, hostOf, safeHttpUrl } from "./officeSchema.js";
 
 type OfficeDoc = ReturnType<typeof normalizeOfficeDoc>;
 
@@ -153,6 +153,18 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     ["Total latency (ms)", (doc.metrics as any)?.totalLatencyMs || 0],
   ];
   if (warn) rows.splice(5, 0, ["⚠ Warning", warn]);
+  const lineage = doc.lineage || { totalSources: 0, distinctDomains: 0, independentRootSources: 0, dependencyRatio: 0, singleSourceDependency: false, dependencyWarning: "", editorGuidance: "" };
+  rows.push(["Total Sources", lineage.totalSources || doc.sources.length]);
+  rows.push(["Distinct Domains", lineage.distinctDomains || (doc.metrics as any)?.domains?.length || 0]);
+  rows.push(["Independent Root Sources", lineage.independentRootSources || 0]);
+  rows.push(["Dependency Ratio", `${Math.round((Number(lineage.dependencyRatio) || 0) * 100)}%`]);
+  if (lineage.singleSourceDependency) {
+    const depRows: [string, any][] = [
+      ["⚠ Single-Source Dependency", lineage.dependencyWarning || `Single-Source Dependency — ${lineage.totalSources || doc.sources.length} sources repeat 1 original claim`],
+    ];
+    if (lineage.editorGuidance) depRows.push(["Editor Guidance", lineage.editorGuidance]);
+    rows.splice(5, 0, ...depRows);
+  }
   for (const [field, value] of rows) {
     const r = s1.addRow([field, ""]);
     r.getCell(1).font = { bold: true };
@@ -162,7 +174,8 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     else cell.value = value;
     cell.alignment = { wrapText: true, vertical: "top" };
     if (field === "Verdict") paint(cell, STATUS_FILL[es.verdict]);
-    if (field === "⚠ Warning") paint(cell, { fill: "FFEB9C", font: "9C0006" });
+    if (field === "⚠ Warning" || String(field).startsWith("⚠ Single-Source")) paint(cell, { fill: "FFEB9C", font: "9C0006" });
+    if (field === "Editor Guidance") cell.font = { italic: true, color: { argb: "FF9C0006" } };
   }
   s1.getColumn(1).width = 30;
   s1.getColumn(2).width = 96;
@@ -227,6 +240,40 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     linkCell(r.getCell(6), s.url, safeHttpUrl(s.url));
   });
   if (doc.sources.length) s3.autoFilter = { from: "A1", to: `G${doc.sources.length + 1}` };
+
+  // 3b. Source Lineage (provenance clusters)
+  const sLin = wb.addWorksheet("Source Lineage");
+  sLin.columns = [
+    { key: "root", width: 46 },
+    { key: "derived", width: 54 },
+    { key: "domain", width: 24 },
+    { key: "type", width: 34 },
+  ];
+  sLin.addRow(["Root Source", "Derived URL", "Domain", "Dependency Type"]);
+  styleHeaderRow(sLin, 4);
+  const lineageClusters = doc.lineageClusters || [];
+  if (!lineageClusters.length) {
+    const r = sLin.addRow(["No lineage clusters recorded.", "", "", ""]);
+    r.getCell(1).alignment = { wrapText: true, vertical: "top" };
+  } else {
+    lineageClusters.forEach((c) => {
+      const rootType = c.independent ? "Root source (independent)" : "Root source (single-source)";
+      const rootRow = sLin.addRow([cleanText(c.rootClaimOrSource, 200), "", c.rootUrl ? hostOf(c.rootUrl) : "", rootType]);
+      rootRow.getCell(1).alignment = { wrapText: true, vertical: "top" };
+      linkCell(rootRow.getCell(2), c.rootUrl, safeHttpUrl(c.rootUrl) || c.rootUrl || "");
+      paint(rootRow.getCell(4), c.independent ? STATUS_FILL.VERIFIED : STATUS_FILL.PARTIAL);
+      (c.sources || []).forEach((s) => {
+        const depRow = sLin.addRow([
+          cleanText(c.rootClaimOrSource, 200),
+          "",
+          s.domain || hostOf(s.url),
+          c.independent ? "Derivative — repeats root" : "Derivative — single-source cluster",
+        ]);
+        depRow.getCell(1).alignment = { wrapText: true, vertical: "top" };
+        linkCell(depRow.getCell(2), s.url, safeHttpUrl(s.url) || s.url || "");
+      });
+    });
+  }
 
   // 4. Action Plan / Recommendations
   const s4 = wb.addWorksheet("Action Plan");
@@ -314,6 +361,15 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
   s6.addRow(["Confidence score", es.confidenceScore]);
   s6.addRow(["Source diversity score", es.sourceDiversityScore]);
   s6.addRow(["Root domains found", (metrics.domains || []).join(", ")]);
+  s6.addRow(["Total sources", lineage.totalSources || doc.sources.length]);
+  s6.addRow(["Distinct domains", lineage.distinctDomains || 0]);
+  s6.addRow(["Independent root sources", lineage.independentRootSources || 0]);
+  s6.addRow(["Dependency ratio", Number(lineage.dependencyRatio) || 0]);
+  s6.addRow(["Single-source dependency", lineage.singleSourceDependency ? "YES" : "NO"]);
+  if (lineage.singleSourceDependency) {
+    s6.addRow(["Dependency warning", lineage.dependencyWarning || ""]);
+    if (lineage.editorGuidance) s6.addRow(["Editor guidance", lineage.editorGuidance]);
+  }
   Object.entries(metrics.perAgentLatencyMs || {}).forEach(([agent, ms]) => {
     s6.addRow([`${agent} latency (ms)`, Number(ms) || 0]);
   });
@@ -412,6 +468,64 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
         children: [new TextRun({ text: `⚠ ${warn}`, bold: true, color: "9C0006", size: 22 })],
       })
     );
+  }
+
+  const lineage = doc.lineage;
+  const lineageClusters = doc.lineageClusters || [];
+  if (lineage?.singleSourceDependency) {
+    const depLines = [
+      new Paragraph({
+        spacing: { after: 60 },
+        children: [new TextRun({ text: "SINGLE-SOURCE DEPENDENCY WARNING", bold: true, color: "9C0006", size: 22 })],
+      }),
+      new Paragraph({
+        spacing: { after: 60 },
+        children: [
+          new TextRun({
+            text: `⚠ ${lineage.dependencyWarning || lineageWarning(doc) || `Single-Source Dependency — ${lineage.totalSources} sources repeat 1 original claim`}`,
+            bold: true,
+            color: "9C0006",
+            size: 21,
+          }),
+        ],
+      }),
+      new Paragraph({
+        spacing: { after: 40 },
+        children: [
+          new TextRun({
+            text: `Independent root sources: ${lineage.independentRootSources} of ${lineage.totalSources} total · Distinct domains: ${lineage.distinctDomains} · Dependency ratio: ${Math.round((Number(lineage.dependencyRatio) || 0) * 100)}%`,
+            size: 18,
+            color: "7C2D12",
+          }),
+        ],
+      }),
+    ];
+    if (lineage.editorGuidance) {
+      depLines.push(
+        new Paragraph({
+          spacing: { after: 40 },
+          children: [new TextRun({ text: `Editor guidance: ${lineage.editorGuidance}`, italics: true, size: 20, color: "9C0006" })],
+        })
+      );
+    }
+    children.push(
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: cellBorders,
+        rows: [
+          new TableRow({
+            children: [
+              new TableCell({
+                shading: { type: ShadingType.CLEAR, fill: "FFEB9C" },
+                margins: { top: 120, bottom: 120, left: 160, right: 160 },
+                children: depLines,
+              }),
+            ],
+          }),
+        ],
+      })
+    );
+    children.push(new Paragraph({ spacing: { after: 120 }, children: [] }));
   }
 
   // Executive summary (BLUF)
@@ -624,6 +738,62 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
       })
     );
   });
+
+  // Appendix B: source lineage clusters
+  if (lineageClusters.length) {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        spacing: { before: 240 },
+        children: [new TextRun({ text: "Appendix B — Source Lineage", color: BRAND.navy })],
+      })
+    );
+    lineageClusters.forEach((c, i) => {
+      children.push(
+        new Paragraph({
+          spacing: { before: 100, after: 40 },
+          children: [
+            new TextRun({ text: `Cluster ${i + 1}: ${cleanText(c.rootClaimOrSource, 200)} `, bold: true, size: 20 }),
+            new TextRun({
+              text: `[${c.independent ? "independent root" : "single-source cluster"}]`,
+              size: 18,
+              color: c.independent ? "006100" : "9C5700",
+            }),
+          ],
+        })
+      );
+      if (c.rootUrl) {
+        children.push(
+          new Paragraph({
+            bullet: { level: 0 },
+            spacing: { after: 20 },
+            children: [
+              new TextRun({ text: "ROOT: ", bold: true, size: 18 }),
+              new ExternalHyperlink({
+                link: safeHttpUrl(c.rootUrl),
+                children: [new TextRun({ text: c.rootUrl, style: "Hyperlink", color: "0563C1", underline: {}, size: 18 })],
+              }),
+            ],
+          })
+        );
+      }
+      (c.sources || []).forEach((s) => {
+        const safe = safeHttpUrl(s.url);
+        children.push(
+          new Paragraph({
+            bullet: { level: 1 },
+            spacing: { after: 20 },
+            children: [
+              new TextRun({ text: `↳ ${cleanText(s.title || s.url, 120)} (${s.domain || hostOf(s.url)}) `, size: 18, color: "475569" }),
+              ...(safe
+                ? [new ExternalHyperlink({ link: safe, children: [new TextRun({ text: safe, style: "Hyperlink", color: "0563C1", underline: {}, size: 16 })] })]
+                : []),
+            ],
+          })
+        );
+      });
+    });
+  }
 
   const word = new Document({
     creator: "ResearchSwarm",

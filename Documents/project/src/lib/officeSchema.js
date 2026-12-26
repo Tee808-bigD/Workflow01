@@ -82,6 +82,41 @@ const SourceSchema = z.object({
   verification: enumOf(VERDICTS, "UNVERIFIED"),
 });
 
+const DEFAULT_LINEAGE = {
+  totalSources: 0,
+  distinctDomains: 0,
+  independentRootSources: 0,
+  dependencyRatio: 0,
+  singleSourceDependency: false,
+  dependencyWarning: "",
+  editorGuidance: "",
+};
+
+const LineageSourceSchema = z.object({
+  title: str.default(""),
+  url: str.default(""),
+  domain: str.default(""),
+});
+
+const LineageClusterSchema = z.object({
+  rootClaimOrSource: str.default(""),
+  rootUrl: str.default(""),
+  sources: z.array(LineageSourceSchema).catch([]),
+  independent: z.boolean().catch(false),
+});
+
+const LineageSchema = z
+  .object({
+    totalSources: z.coerce.number().catch(0),
+    distinctDomains: z.coerce.number().catch(0),
+    independentRootSources: z.coerce.number().catch(0),
+    dependencyRatio: z.coerce.number().catch(0),
+    singleSourceDependency: z.coerce.boolean().catch(false),
+    dependencyWarning: str.default(""),
+    editorGuidance: str.default(""),
+  })
+  .catch({ ...DEFAULT_LINEAGE });
+
 const MetricsSchema = z
   .object({
     totalLatencyMs: z.coerce.number().catch(0),
@@ -89,6 +124,13 @@ const MetricsSchema = z
     perAgentLatencyMs: z.record(z.string(), z.coerce.number()).catch({}),
     domains: strArr,
     model: str.default(""),
+    totalSources: z.coerce.number().catch(0),
+    distinctDomains: z.coerce.number().catch(0),
+    independentRootSources: z.coerce.number().catch(0),
+    dependencyRatio: z.coerce.number().catch(0),
+    singleSourceDependency: z.coerce.boolean().catch(false),
+    dependencyWarning: str.default(""),
+    editorGuidance: str.default(""),
   })
   .catch({ totalLatencyMs: 0, totalTokens: 0, perAgentLatencyMs: {}, domains: [], model: "" });
 
@@ -116,6 +158,8 @@ export const OfficeDocSchema = z.object({
   riskRegister: z.array(RiskRowSchema).catch([]),
   recommendations: z.array(RecommendationSchema).catch([]),
   sources: z.array(SourceSchema).catch([]),
+  lineageClusters: z.array(LineageClusterSchema).catch([]),
+  lineage: LineageSchema,
   metrics: MetricsSchema.optional(),
 });
 
@@ -181,6 +225,68 @@ export function lowDiversityWarning(doc) {
   return score < 35 ? LOW_DIVERSITY_WARNING : "";
 }
 
+/** Single-source dependency warning line, or "" when sources are independent. */
+export function lineageWarning(doc) {
+  const l = doc?.lineage;
+  if (!l?.singleSourceDependency) return "";
+  return l.dependencyWarning || `Single-Source Dependency — ${l.totalSources || 0} sources repeat 1 original claim`;
+}
+
+function lineageFieldsFromDoc(rawDoc, sources) {
+  const doc = rawDoc || {};
+  const l = doc.lineage && typeof doc.lineage === "object" ? doc.lineage : {};
+  const m = doc.metrics && typeof doc.metrics === "object" ? doc.metrics : {};
+  const div = doc.diversity && typeof doc.diversity === "object" ? doc.diversity : {};
+  const src = Array.isArray(sources) ? sources : [];
+  const totalSources =
+    Number(l.totalSources ?? m.totalSources ?? doc.totalSources ?? div.totalSources ?? src.length) || 0;
+  const domainSet = new Set(src.map((s) => String(s.domain || hostOf(s.url)).toLowerCase()).filter(Boolean));
+  const distinctDomains =
+    Number(
+      l.distinctDomains ?? m.distinctDomains ?? doc.distinctDomains ?? div.distinctDomains ?? div.uniqueRootDomains ?? domainSet.size
+    ) || 0;
+  const explicitIndependent =
+    l.independentRootSources ?? m.independentRootSources ?? doc.independentRootSources ?? div.independentRootSources;
+  const independentRootSources = Number(explicitIndependent ?? distinctDomains) || 0;
+  const ratioRaw = Number(
+    l.dependencyRatio ??
+      m.dependencyRatio ??
+      doc.dependencyRatio ??
+      div.dependencyRatio ??
+      (totalSources > 0 ? 1 - independentRootSources / totalSources : 0)
+  );
+  const dependencyRatio = Number.isFinite(ratioRaw)
+    ? Math.max(0, Math.min(1, Math.round(ratioRaw * 100) / 100))
+    : 0;
+  const singleSourceDependency = Boolean(
+    l.singleSourceDependency ??
+      m.singleSourceDependency ??
+      doc.singleSourceDependency ??
+      div.singleSourceDependency ??
+      (totalSources > 0 && independentRootSources <= 1)
+  );
+  const clusters = Array.isArray(doc.lineageClusters) ? doc.lineageClusters : [];
+  const dependencyWarning = String(
+    l.dependencyWarning ??
+      m.dependencyWarning ??
+      doc.dependencyWarning ??
+      (singleSourceDependency ? `Single-Source Dependency — ${totalSources} sources repeat 1 original claim` : "")
+  );
+  const editorGuidance = String(l.editorGuidance ?? m.editorGuidance ?? doc.editorGuidance ?? "");
+  return {
+    lineage: {
+      totalSources,
+      distinctDomains,
+      independentRootSources,
+      dependencyRatio,
+      singleSourceDependency,
+      dependencyWarning,
+      editorGuidance,
+    },
+    lineageClusters: clusters,
+  };
+}
+
 function clampScore(n, fallback = 0) {
   const v = Number(n);
   if (!Number.isFinite(v)) return fallback;
@@ -201,6 +307,8 @@ export function normalizeOfficeDoc(raw) {
     riskRegister: [],
     recommendations: [],
     sources: [],
+    lineageClusters: [],
+    lineage: { ...DEFAULT_LINEAGE },
   });
 }
 
@@ -223,6 +331,13 @@ function finalizeOfficeDoc(doc) {
     ...r,
     initiativeOrClaim: r.initiativeOrClaim || "Untitled",
     confidence: clampScore(r.confidence),
+  }));
+  doc.lineage = doc.lineage || { ...DEFAULT_LINEAGE };
+  doc.lineage.dependencyRatio = Math.max(0, Math.min(1, Number(doc.lineage.dependencyRatio) || 0));
+  doc.lineageClusters = (doc.lineageClusters || []).map((c) => ({
+    ...c,
+    sources: (c.sources || []).filter((s) => s && (s.url || s.title)),
+    independent: Boolean(c.independent),
   }));
   return doc;
 }
@@ -411,6 +526,7 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
         : 0)
   );
 
+  const lineageData = lineageFieldsFromDoc(doc, sources);
   return finalizeOfficeDoc({
     meta: {
       title: `Research Brief: ${question.slice(0, 90) || "Untitled"}`,
@@ -431,12 +547,14 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
     riskRegister,
     recommendations: recs,
     sources,
+    ...lineageData,
     metrics: {
       totalLatencyMs: Number(metrics.totalLatencyMs || 0),
       totalTokens: Number(metrics.totalTokens || 0),
       perAgentLatencyMs: opts.perAgentLatencyMs || {},
       domains: opts.domains || [...new Set(sources.map((s) => s.domain).filter(Boolean))],
       model,
+      ...lineageData.lineage,
     },
   });
 }
@@ -537,6 +655,7 @@ export function officeDocFromClaimResult(claim) {
     },
   ];
 
+  const lineageData = lineageFieldsFromDoc(doc, sources);
   return finalizeOfficeDoc({
     meta: {
       title: `Fact-Check Brief: ${claimText.slice(0, 90) || "Untitled"}`,
@@ -562,12 +681,14 @@ export function officeDocFromClaimResult(claim) {
     riskRegister,
     recommendations,
     sources,
+    ...lineageData,
     metrics: {
       totalLatencyMs: Number(doc.metrics?.totalLatencyMs || 0),
       totalTokens: Number(doc.metrics?.totalTokens || 0),
       perAgentLatencyMs: {},
       domains: Array.isArray(doc.diversity?.domainsFound) ? doc.diversity.domainsFound : [],
       model: String(doc.model || ""),
+      ...lineageData.lineage,
     },
   });
 }

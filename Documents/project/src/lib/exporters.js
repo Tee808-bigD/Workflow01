@@ -25,6 +25,39 @@ const badge = (v) =>
 
 const slug = (doc) => (doc.id || "report").replace(/[^a-zA-Z0-9-_]/g, "_");
 
+// Resolve source-independence / lineage info from a research or claim document.
+function lineageInfo(doc) {
+  const m = doc?.metrics || {};
+  const l = doc?.lineage || {};
+  const d = doc?.diversity || {};
+  const totalSources = m.totalSources ?? l.totalSources ?? doc.totalSources ?? d.totalSources ?? (doc.sources?.length || 0);
+  const distinctDomains =
+    m.distinctDomains ?? l.distinctDomains ?? doc.distinctDomains ?? d.distinctDomains ?? d.uniqueRootDomains ?? 0;
+  const independentRootSources =
+    m.independentRootSources ?? l.independentRootSources ?? doc.independentRootSources ?? d.independentRootSources ?? distinctDomains;
+  const dependencyRatio =
+    m.dependencyRatio ??
+    l.dependencyRatio ??
+    doc.dependencyRatio ??
+    d.dependencyRatio ??
+    (totalSources > 0 ? 1 - independentRootSources / totalSources : 0);
+  const singleSourceDependency = Boolean(
+    m.singleSourceDependency ??
+      l.singleSourceDependency ??
+      doc.singleSourceDependency ??
+      d.singleSourceDependency ??
+      (totalSources > 0 && independentRootSources <= 1)
+  );
+  const dependencyWarning =
+    m.dependencyWarning ??
+    l.dependencyWarning ??
+    doc.dependencyWarning ??
+    (singleSourceDependency ? `Single-Source Dependency — ${totalSources} sources repeat 1 original claim` : "");
+  const editorGuidance = m.editorGuidance ?? l.editorGuidance ?? doc.editorGuidance ?? "";
+  const clusters = doc.lineageClusters || l.lineageClusters || [];
+  return { totalSources, distinctDomains, independentRootSources, dependencyRatio, singleSourceDependency, dependencyWarning, editorGuidance, clusters };
+}
+
 // ─── Markdown ────────────────────────────────────────────────
 export function toMarkdown(doc) {
   const lines = [];
@@ -36,7 +69,16 @@ export function toMarkdown(doc) {
   lines.push(`**Source Diversity Score:** ${doc.metrics.sourceDiversityScore}/100`);
   lines.push(`**Total Latency:** ${doc.metrics.totalLatencyMs}ms`);
   lines.push(`**Total Tokens:** ${doc.metrics.totalTokens}`);
+  const lin = lineageInfo(doc);
+  lines.push(`**Total Sources:** ${lin.totalSources} · **Distinct Domains:** ${lin.distinctDomains}`);
+  lines.push(`**Independent Root Sources:** ${lin.independentRootSources} · **Dependency Ratio:** ${Math.round((Number(lin.dependencyRatio) || 0) * 100)}%`);
   lines.push("");
+  if (lin.singleSourceDependency) {
+    lines.push(`> ⚠️ **Single-Source Dependency Warning** — ${lin.dependencyWarning}`);
+    if (lin.editorGuidance) lines.push(`>`);
+    if (lin.editorGuidance) lines.push(`> **Editor guidance:** ${lin.editorGuidance}`);
+    lines.push("");
+  }
 
   if (doc.summary) {
     lines.push("## Executive Summary");
@@ -80,6 +122,20 @@ export function toMarkdown(doc) {
     lines.push("");
   }
 
+  if (lin.clusters.length > 0) {
+    lines.push("## Source Lineage");
+    lines.push("");
+    lin.clusters.forEach((c, i) => {
+      lines.push(`### Cluster ${i + 1}: ${c.rootClaimOrSource} ${c.independent ? "(independent root)" : "(single-source cluster)"}`);
+      lines.push("");
+      if (c.rootUrl) lines.push(`- **Root source:** ${c.rootUrl}`);
+      (c.sources || []).forEach((s) => {
+        lines.push(`  - ↳ [${s.title || s.url}](${s.url}) — ${s.domain || ""} (derivative)`);
+      });
+      lines.push("");
+    });
+  }
+
   if (doc.recommendations && doc.recommendations.length > 0) {
     lines.push("## Recommendations");
     lines.push("");
@@ -111,7 +167,16 @@ export function toText(doc) {
   lines.push(`Source Diversity Score: ${doc.metrics.sourceDiversityScore}/100`);
   lines.push(`Total Latency: ${doc.metrics.totalLatencyMs}ms`);
   lines.push(`Total Tokens: ${doc.metrics.totalTokens}`);
+  const lin = lineageInfo(doc);
+  lines.push(`Total Sources: ${lin.totalSources} | Distinct Domains: ${lin.distinctDomains}`);
+  lines.push(`Independent Root Sources: ${lin.independentRootSources} | Dependency Ratio: ${Math.round((Number(lin.dependencyRatio) || 0) * 100)}%`);
   lines.push("");
+  if (lin.singleSourceDependency) {
+    lines.push("!!! SINGLE-SOURCE DEPENDENCY WARNING !!!");
+    lines.push(lin.dependencyWarning);
+    if (lin.editorGuidance) lines.push(`Editor guidance: ${lin.editorGuidance}`);
+    lines.push("");
+  }
 
   if (doc.summary) {
     lines.push("EXECUTIVE SUMMARY");
@@ -152,6 +217,17 @@ export function toText(doc) {
       lines.push(`  URL: ${s.url}`);
       lines.push(`  Domain: ${s.domain} | ${s.verification}`);
       lines.push(`  ${s.snippet.slice(0, 150)}`);
+      lines.push("");
+    });
+  }
+
+  if (lin.clusters.length > 0) {
+    lines.push("SOURCE LINEAGE");
+    lines.push("-".repeat(40));
+    lin.clusters.forEach((c, i) => {
+      lines.push(`Cluster ${i + 1}: ${c.rootClaimOrSource} [${c.independent ? "independent root" : "single-source cluster"}]`);
+      if (c.rootUrl) lines.push(`  ROOT: ${c.rootUrl}`);
+      (c.sources || []).forEach((s) => lines.push(`    ↳ ${s.title || s.url} — ${s.domain || ""} — ${s.url}`));
       lines.push("");
     });
   }
@@ -343,8 +419,10 @@ export function toHtml(doc) {
     <strong>Generated:</strong> ${esc(doc.generatedAt)}<br>
     <strong>Model:</strong> ${esc(doc.model)}<br>
     <strong>Source Diversity Score:</strong> ${doc.metrics.sourceDiversityScore}/100<br>
-    <strong>Total Latency:</strong> ${doc.metrics.totalLatencyMs}ms | <strong>Total Tokens:</strong> ${doc.metrics.totalTokens}
+    <strong>Total Latency:</strong> ${doc.metrics.totalLatencyMs}ms | <strong>Total Tokens:</strong> ${doc.metrics.totalTokens}<br>
+    <strong>Total Sources:</strong> ${lineageInfo(doc).totalSources} | <strong>Distinct Domains:</strong> ${lineageInfo(doc).distinctDomains} | <strong>Independent Root Sources:</strong> ${lineageInfo(doc).independentRootSources} | <strong>Dependency Ratio:</strong> ${Math.round((Number(lineageInfo(doc).dependencyRatio) || 0) * 100)}%
   </div>
+  ${lineageInfo(doc).singleSourceDependency ? `<div style="border:1px solid #f59e0b;background:#fff4d6;color:#7c2d12;padding:10px 12px;border-radius:6px;margin-bottom:16px;font-size:11px;"><strong>⚠️ Single-Source Dependency Warning</strong><br>${esc(lineageInfo(doc).dependencyWarning)}${lineageInfo(doc).editorGuidance ? `<br><em>${esc(lineageInfo(doc).editorGuidance)}</em>` : ""}</div>` : ""}
 
   ${doc.summary ? `<h2>Executive Summary</h2><p>${esc(doc.summary).replace(/\n/g, "<br>")}</p>` : ""}
 
@@ -353,6 +431,8 @@ export function toHtml(doc) {
   ${doc.images && doc.images.length ? `<h2>Factual Images</h2><div class="images-grid">${imagesHtml}</div>` : ""}
 
   ${doc.sources && doc.sources.length ? `<h2>Sources</h2><div class="sources-list">${sourcesHtml}</div>` : ""}
+
+  ${lineageInfo(doc).clusters.length ? `<h2>Source Lineage</h2><div class="sources-list">${lineageInfo(doc).clusters.map((c, i) => `<div class="source-card"><strong>Cluster ${i + 1}: ${esc(c.rootClaimOrSource)}</strong> — ${c.independent ? "independent root" : "single-source cluster"}${c.rootUrl ? `<div>ROOT: <a href="${esc(c.rootUrl)}" target="_blank">${esc(c.rootUrl)}</a></div>` : ""}${(c.sources || []).map((s) => `<div style="margin-left:14px">↳ <a href="${esc(s.url)}" target="_blank">${esc(s.title || s.url)}</a> — ${esc(s.domain || "")}</div>`).join("")}</div>`).join("")}</div>` : ""}
 
   ${doc.recommendations && doc.recommendations.length ? `<h2>Recommendations</h2>${recsHtml}` : ""}
 </body>
@@ -388,6 +468,7 @@ export function toCsv(doc) {
 // ─── Claim Check (Newsroom) exports ───────────────────────────
 export function toClaimMarkdown(doc) {
   const d = doc.diversity || {};
+  const lin = lineageInfo(doc);
   const lines = [];
   lines.push("# Pre-Publish Fact-Check");
   lines.push("");
@@ -396,7 +477,14 @@ export function toClaimMarkdown(doc) {
   lines.push(`**Verdict:** ${doc.verdict}`);
   lines.push(`**Publish Guidance:** ${doc.publishGuidance}`);
   lines.push(`**Source Diversity Score:** ${d.score ?? 0}/100 (${d.uniqueRootDomains ?? 0} unique root domain(s), ${d.totalSources ?? 0} source(s))`);
+  lines.push(`**Total Sources:** ${lin.totalSources} · **Distinct Domains:** ${lin.distinctDomains} · **Independent Root Sources:** ${lin.independentRootSources} · **Dependency Ratio:** ${Math.round((Number(lin.dependencyRatio) || 0) * 100)}%`);
   lines.push("");
+  if (lin.singleSourceDependency) {
+    lines.push(`> ⚠️ **Single-Source Dependency Warning** — ${lin.dependencyWarning}`);
+    if (lin.editorGuidance) lines.push(`>`);
+    if (lin.editorGuidance) lines.push(`> **Editor guidance:** ${lin.editorGuidance}`);
+    lines.push("");
+  }
   if (doc.guardWarning) {
     lines.push(`> ⚠️ ${doc.guardWarning}`);
     lines.push("");
@@ -422,6 +510,19 @@ export function toClaimMarkdown(doc) {
     lines.push("");
     doc.missingSources.forEach((h) => lines.push(`- ${h}`));
     lines.push("");
+  }
+  if (lin.clusters.length > 0) {
+    lines.push("## Source Lineage");
+    lines.push("");
+    lin.clusters.forEach((c, i) => {
+      lines.push(`### Cluster ${i + 1}: ${c.rootClaimOrSource} ${c.independent ? "(independent root)" : "(single-source cluster)"}`);
+      lines.push("");
+      if (c.rootUrl) lines.push(`- **Root source:** ${c.rootUrl}`);
+      (c.sources || []).forEach((s) => {
+        lines.push(`  - ↳ [${s.title || s.url}](${s.url}) — ${s.domain || ""} (derivative)`);
+      });
+      lines.push("");
+    });
   }
   if (doc.evidence && doc.evidence.length > 0) {
     lines.push("## Evidence");

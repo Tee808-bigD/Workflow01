@@ -127,6 +127,7 @@ export function useSwarmOrchestrator() {
   const [mode, setMode] = useState<"research" | "claim">("research");
   const [claimResult, setClaimResult] = useState<any>(null);
   const [officeDoc, setOfficeDoc] = useState<any>(null);
+  const [lineage, setLineage] = useState<any>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const limiterRef = useRef<WindowLimiter>(new WindowLimiter(2, 500, 25));
@@ -161,6 +162,7 @@ export function useSwarmOrchestrator() {
     setTrustDomains([]);
     setClaimResult(null);
     setOfficeDoc(null);
+    setLineage(null);
   }, []);
 
   const handleCancel = useCallback(() => {
@@ -194,6 +196,18 @@ export function useSwarmOrchestrator() {
       setTrustDomains(payload.domains || []);
       setTrustDiversity(payload.diversity);
       if (payload.score != null) setTrustScore(payload.score);
+      if (payload.singleSourceDependency != null || payload.lineage || payload.lineageClusters) {
+        setLineage({
+          totalSources: payload.totalSources,
+          distinctDomains: payload.distinctDomains,
+          independentRootSources: payload.independentRootSources,
+          dependencyRatio: payload.dependencyRatio,
+          singleSourceDependency: payload.singleSourceDependency,
+          dependencyWarning: payload.dependencyWarning,
+          editorGuidance: payload.editorGuidance,
+          lineageClusters: payload.lineageClusters || [],
+        });
+      }
     }
     if (event === "document") setResearchDocument(payload);
     if (event === "claim_result") setClaimResult(payload);
@@ -390,6 +404,7 @@ export function useSwarmOrchestrator() {
     mode, setMode,
     claimResult, setClaimResult,
     officeDoc, setOfficeDoc,
+    lineage, setLineage,
     abortRef,
     handleRun,
     handleCancel,

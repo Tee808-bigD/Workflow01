@@ -38,6 +38,7 @@ export default function App() {
     deepThinking, setDeepThinking,
     claimResult, setClaimResult,
     officeDoc, setOfficeDoc,
+    lineage,
     abortRef,
     handleRun,
     handleCancel,
@@ -537,6 +538,7 @@ export default function App() {
           verificationBadges={verificationBadges}
           trustScore={trustScore}
           sourceDiversityScore={sourceDiversityScore}
+          lineage={lineage}
           trustDiversity={trustDiversity}
           echoChamber={echoChamber}
           sources={sources}

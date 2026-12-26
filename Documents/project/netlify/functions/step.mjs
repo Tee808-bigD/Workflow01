@@ -970,6 +970,43 @@ async function handleSynthesize(payload, emit, signal) {
   const allSources = researchResults.flatMap((r) => r.sources || []);
   const verificationData = computeVerification(allSources, isPartial);
   const claimVerification = verifyClaims(researchResults);
+
+  // Source independence / provenance lineage: many articles can repeat one origin.
+  const supportByUrl = new Map();
+  for (const c of claimVerification.claims) {
+    for (const s of c.supporting || []) if (s.url) supportByUrl.set(s.url, true);
+  }
+  const lineage = analyzeSourceLineage(allSources, { supportByUrl });
+  const lineageMetrics = {
+    totalSources: lineage.totalSources,
+    distinctDomains: lineage.distinctDomains,
+    independentRootSources: lineage.independentRootSources,
+    dependencyRatio: lineage.dependencyRatio,
+    singleSourceDependency: lineage.singleSourceDependency,
+    dependencyWarning: lineage.dependencyWarning,
+    editorGuidance: lineage.editorGuidance,
+  };
+  const lineageClusters = lineage.lineageClusters;
+  if (lineage.singleSourceDependency) {
+    // Never mark a claim VERIFIED when every source repeats one origin.
+    for (const c of claimVerification.claims) {
+      if (c.status === "VERIFIED") {
+        c.status = "PARTIAL";
+        c.detail = `${c.detail} — single-source dependency (sources repeat one origin)`;
+      }
+    }
+    for (const b of claimVerification.byResult) {
+      if (b.status === "VERIFIED") b.status = "PARTIAL";
+    }
+    for (const b of verificationData.badges) {
+      if (b.status === "VERIFIED") {
+        b.status = "PARTIAL";
+        b.detail = `${b.detail} — single-source dependency (sources repeat one origin)`;
+      }
+    }
+  }
+  verificationData.lineage = lineageMetrics;
+
   const claimCounts = { VERIFIED: 0, PARTIAL: 0, UNVERIFIED: 0 };
   for (const c of claimVerification.claims) claimCounts[c.status] = (claimCounts[c.status] || 0) + 1;
   const claimBadges = claimVerification.claims.slice(0, 12).map((c) => ({
@@ -987,10 +1024,17 @@ async function handleSynthesize(payload, emit, signal) {
     badges: allBadges,
     claims: claimVerification.claims,
     sourceDiversityScore: verificationData.sourceDiversityScore,
+    ...lineageMetrics,
+    lineageClusters,
+    lineage: lineageMetrics,
   });
 
   emit("trace", { agent: "system", text: `Trust Score: ${verificationData.score}/100. Diversity: ${verificationData.diversity}%. Echo chamber: ${verificationData.echoChamber}. Domains: ${verificationData.domains.join(", ")}` });
   emit("trace", { agent: "system", text: `Claim check: ${claimCounts.VERIFIED} verified, ${claimCounts.PARTIAL} partial, ${claimCounts.UNVERIFIED} unverified (of ${claimVerification.claims.length} claims)` });
+  emit("trace", { agent: "system", text: `Source independence: ${lineage.independentRootSources} independent root source(s), ${lineage.totalSources} total source(s), ${lineage.distinctDomains} distinct domain(s), dependency ratio ${lineage.dependencyRatio}.` });
+  if (lineage.singleSourceDependency) {
+    emit("trace", { agent: "system", text: `${lineage.dependencyWarning}${lineage.editorGuidance ? ` | ${lineage.editorGuidance}` : ""}` });
+  }
   emit("agent_status", { agent: "verifier", status: "running" });
   emit("agent_status", { agent: "verifier", status: "done" });
 
@@ -1002,7 +1046,7 @@ async function handleSynthesize(payload, emit, signal) {
     },
     {
       role: "user",
-      content: `Question: ${question}${partialNote}\n\nTrust Score: ${verificationData.score}/100\nSource Diversity: ${verificationData.diversity}%\nEcho Chamber: ${verificationData.echoChamber}\nDomains: ${verificationData.domains.join(", ")}\nBadges: ${allBadges.map((b) => `${b.status}: ${b.claim}`).join("; ")}\nClaim check: ${claimCounts.VERIFIED} verified, ${claimCounts.PARTIAL} partial, ${claimCounts.UNVERIFIED} unverified\n\nResearch findings:\n${researchResults.map((r) => `### [${r.type.toUpperCase()}] Sub-task ${r.index}: ${r.subtask}\n${r.content}\nSources: ${(r.sources || []).map((s) => s.domain).join(", ")}`).join("\n\n")}`,
+      content: `Question: ${question}${partialNote}\n\nTrust Score: ${verificationData.score}/100\nSource Diversity: ${verificationData.diversity}%\nEcho Chamber: ${verificationData.echoChamber}\nIndependent Root Sources: ${lineage.independentRootSources} of ${lineage.totalSources} source(s) across ${lineage.distinctDomains} domain(s)\n${lineage.singleSourceDependency ? `SINGLE-SOURCE DEPENDENCY: ${lineage.dependencyWarning}. ${lineage.editorGuidance} Do NOT mark the overall report VERIFIED.` : ""}\nDomains: ${verificationData.domains.join(", ")}\nBadges: ${allBadges.map((b) => `${b.status}: ${b.claim}`).join("; ")}\nClaim check: ${claimCounts.VERIFIED} verified, ${claimCounts.PARTIAL} partial, ${claimCounts.UNVERIFIED} unverified\n\nResearch findings:\n${researchResults.map((r) => `### [${r.type.toUpperCase()}] Sub-task ${r.index}: ${r.subtask}\n${r.content}\nSources: ${(r.sources || []).map((s) => s.domain).join(", ")}`).join("\n\n")}`,
     },
   ];
 
@@ -1075,7 +1119,16 @@ async function handleSynthesize(payload, emit, signal) {
     images: researchImages,
     sources: researchSources,
     recommendations,
-    metrics: { totalLatencyMs, totalTokens, sourceDiversityScore: verificationData.sourceDiversityScore, partial: isPartial },
+    lineageClusters,
+    dependencyWarning: lineage.dependencyWarning,
+    editorGuidance: lineage.editorGuidance,
+    metrics: {
+      totalLatencyMs,
+      totalTokens,
+      sourceDiversityScore: verificationData.sourceDiversityScore,
+      partial: isPartial,
+      ...lineageMetrics,
+    },
   };
 
   emit("document", researchDocument);
@@ -1087,9 +1140,15 @@ async function handleSynthesize(payload, emit, signal) {
     perAgentLatencyMs,
     domains: verificationData.domains,
   });
+  officeBase.executiveSummary.verdict = capVerdictForLineage(officeBase.executiveSummary.verdict, lineage);
+  officeBase.lineage = { ...lineageMetrics };
+  officeBase.lineageClusters = lineageClusters;
   const officeDoc = applyOfficeExtras(officeBase, docArch.extras);
+  officeDoc.executiveSummary.verdict = capVerdictForLineage(officeDoc.executiveSummary.verdict, lineage);
+  officeDoc.lineage = { ...lineageMetrics };
+  officeDoc.lineageClusters = lineageClusters;
   officeDoc.meta.model = MODEL;
-  officeDoc.metrics = { ...(officeDoc.metrics || {}), totalLatencyMs, totalTokens, perAgentLatencyMs, domains: verificationData.domains, model: MODEL };
+  officeDoc.metrics = { ...(officeDoc.metrics || {}), totalLatencyMs, totalTokens, perAgentLatencyMs, domains: verificationData.domains, model: MODEL, ...lineageMetrics };
   emit("trace", { agent: "system", text: `Office package ready: ${officeDoc.findings.length} findings, ${officeDoc.sources.length} sources, ${officeDoc.matrix.length} matrix rows, ${officeDoc.riskRegister.length} risks (${docArch.ok ? "model extras" : "deterministic fallback"}).` });
   emit("office_doc", officeDoc);
 
@@ -1136,6 +1195,144 @@ function rootDomain(input) {
   const lastTwo = parts.slice(-2).join(".");
   if (SECOND_LEVEL_SUFFIXES.has(lastTwo) && parts.length >= 3) return parts.slice(-3).join(".");
   return lastTwo;
+}
+
+// ─── Source independence / provenance lineage ───────────────
+// Multiple articles across different domains can repeat one original claim.
+// Group sources by original origin: same root domain, near-duplicate text,
+// same quoted sentence, or same primary attribution (e.g. one TED talk).
+const LINEAGE_INDEPENDENT_CATEGORIES = new Set(["official", "peer_reviewed", "independent_reporting"]);
+
+function lineageKeywords(source) {
+  return new Set(keywords(`${source?.title || ""} ${source?.snippet || ""}`));
+}
+
+function jaccardSimilarity(a, b) {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  return inter / (a.size + b.size - inter);
+}
+
+function quotedPhrases(text) {
+  const matches = String(text || "").match(/["“]([^"”]{20,200})["”]/g) || [];
+  return new Set(matches.map((q) => q.replace(/["“”]/g, "").trim().toLowerCase()).filter(Boolean));
+}
+
+function primaryAttribution(text) {
+  const t = String(text || "");
+  const m = t.match(/(?:according to|reported by|cited by|via|source:)\s+([A-Z][\w&.\- ]{2,40})/i);
+  return m ? m[1].trim().toLowerCase().replace(/\s+/g, " ") : "";
+}
+
+function capVerdictForLineage(verdict, lineage) {
+  if (!lineage || !lineage.singleSourceDependency) return verdict;
+  if (lineage.independentRootSources <= 0) return "UNVERIFIED";
+  if (verdict === "VERIFIED") return "PARTIAL";
+  return verdict;
+}
+
+export function analyzeSourceLineage(allSources, opts = {}) {
+  const sources = (allSources || []).filter((s) => s && s.url);
+  const n = sources.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x) => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a, b) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const kw = sources.map(lineageKeywords);
+  const quotes = sources.map((s) => quotedPhrases(`${s.title || ""} ${s.snippet || ""}`));
+  const attribs = sources.map((s) => primaryAttribution(s.snippet || s.title || ""));
+  const roots = sources.map((s) => rootDomain(s.domain || s.url));
+  const simThreshold = Number(opts.similarityThreshold ?? 0.42);
+
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      let linked = false;
+      if (roots[i] && roots[i] === roots[j]) linked = true;
+      if (!linked && jaccardSimilarity(kw[i], kw[j]) >= simThreshold) linked = true;
+      if (!linked && quotes[i].size) {
+        for (const q of quotes[i]) if (quotes[j].has(q)) { linked = true; break; }
+      }
+      if (!linked && attribs[i] && attribs[i] === attribs[j]) linked = true;
+      if (linked) union(i, j);
+    }
+  }
+
+  const groups = new Map();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    if (!groups.has(r)) groups.set(r, []);
+    groups.get(r).push(sources[i]);
+  }
+
+  const supportByUrl = opts.supportByUrl instanceof Map ? opts.supportByUrl : null;
+  const categoryRank = { official: 4, peer_reviewed: 3, independent_reporting: 2, other: 1 };
+  const clusters = [...groups.values()]
+    .map((members) => {
+      const scored = members.map((s) => {
+        const dom = rootDomain(s.domain || s.url);
+        return { s, dom, cat: sourceCategory(dom), rep: domainReputation(dom) };
+      });
+      scored.sort((a, b) => (categoryRank[b.cat] - categoryRank[a.cat]) || (b.rep - a.rep));
+      const root = scored[0];
+      const derivatives = members.filter((s) => s !== root.s);
+      const supported = supportByUrl
+        ? members.some((s) => supportByUrl.get(s.url) === true)
+        : null;
+      return {
+        rootClaimOrSource: String(root.s.title || root.s.url || "").slice(0, 200),
+        rootUrl: root.s.url || "",
+        rootDomain: root.dom || "",
+        sources: derivatives.map((s) => ({
+          title: String(s.title || s.url || "").slice(0, 200),
+          url: s.url || "",
+          domain: rootDomain(s.domain || s.url) || "",
+        })),
+        independent: LINEAGE_INDEPENDENT_CATEGORIES.has(root.cat),
+        supported,
+        _members: members,
+      };
+    })
+    .sort((a, b) => b._members.length - a._members.length);
+
+  const totalSources = n;
+  const distinctDomains = new Set(roots.filter(Boolean)).size;
+  const independentRootSources = clusters.filter((c) => c.independent).length;
+  const dependencyRatio =
+    totalSources > 0 ? Math.round((1 - independentRootSources / totalSources) * 100) / 100 : 0;
+  const singleSourceDependency = totalSources > 0 && independentRootSources <= 1;
+  const mainCluster = clusters[0];
+  const repeatCount = mainCluster ? mainCluster._members.length : totalSources;
+
+  let dependencyWarning = "";
+  let editorGuidance = "";
+  if (singleSourceDependency) {
+    const originLabel = clusters.length === 1 ? "1 original claim" : `${clusters.length} origin clusters`;
+    dependencyWarning = `Single-Source Dependency — ${repeatCount} sources repeat ${originLabel}`;
+    editorGuidance = `HOLD — ${repeatCount} source(s) across ${distinctDomains} domain(s) all repeat ${originLabel}. Seek a primary document or independent second source.`;
+  }
+
+  return {
+    totalSources,
+    distinctDomains,
+    independentRootSources,
+    dependencyRatio,
+    singleSourceDependency,
+    dependencyWarning,
+    editorGuidance,
+    lineageClusters: clusters.map(({ _members, supported, ...pub }) => pub),
+    clusters,
+  };
 }
 
 const PEER_REVIEWED_HINTS = ["arxiv.org", "pubmed", "ncbi.nlm.nih.gov", "nature.com", "science.org", "sciencedirect", "springer", "wiley", "cell.com", "plos.org", "biorxiv", "jstor", "doi.org", "thelancet", "bmj.com", "nejm.org", "frontiersin.org", "mdpi.com", "tandfonline", "sagepub", "ieee.org", "acm.org"];
@@ -1347,6 +1544,11 @@ async function handleClaimCheck(payload, emit, signal) {
     };
   });
 
+  // Source independence / provenance lineage.
+  const supportByUrl = new Map();
+  for (const e of evidence) supportByUrl.set(e.url, e.stance === "supports");
+  const lineage = analyzeSourceLineage(sources, { supportByUrl });
+
   // Verdict: LLM first, keyword fallback when no usable JSON.
   let verdict;
   let summary;
@@ -1374,6 +1576,15 @@ async function handleClaimCheck(payload, emit, signal) {
     if (supportRoots.size < 2) verdict = supportRoots.size === 1 ? "PARTIAL" : "UNVERIFIED";
   }
   if (sources.length === 0) verdict = "UNVERIFIED";
+
+  // Source independence guard: one origin cluster can never be VERIFIED.
+  if (lineage.singleSourceDependency) {
+    verdict = capVerdictForLineage(verdict, lineage);
+    const depMsg = lineage.editorGuidance || lineage.dependencyWarning;
+    if (depMsg && !String(guardWarning).includes(depMsg)) {
+      guardWarning = guardWarning ? `${guardWarning} ${depMsg}` : depMsg;
+    }
+  }
 
   const publishGuidance = CLAIM_GUIDANCE[verdict];
   let guidanceReason;
@@ -1422,7 +1633,19 @@ async function handleClaimCheck(payload, emit, signal) {
       domainsFound: diversity.domainsFound,
       singleDomainCluster: diversity.singleDomainCluster,
       categories: diversity.categories,
+      distinctDomains: lineage.distinctDomains,
+      independentRootSources: lineage.independentRootSources,
+      dependencyRatio: lineage.dependencyRatio,
+      singleSourceDependency: lineage.singleSourceDependency,
     },
+    lineageClusters: lineage.lineageClusters,
+    totalSources: lineage.totalSources,
+    distinctDomains: lineage.distinctDomains,
+    independentRootSources: lineage.independentRootSources,
+    dependencyRatio: lineage.dependencyRatio,
+    singleSourceDependency: lineage.singleSourceDependency,
+    dependencyWarning: lineage.dependencyWarning,
+    editorGuidance: lineage.editorGuidance,
     missingSources,
     evidence: evidenceWithImages,
     images,
@@ -1451,8 +1674,11 @@ async function handleClaimCheck(payload, emit, signal) {
   });
   emit("trace", {
     agent: "claim_verifier",
-    text: `Verdict: ${verdict}. Publish guidance: ${publishGuidance}. Diversity: ${diversity.score}/100 across ${diversity.uniqueRootDomains} root domain(s).${guardWarning ? ` ${guardWarning}` : ""}`,
+    text: `Verdict: ${verdict}. Publish guidance: ${publishGuidance}. Diversity: ${diversity.score}/100 across ${diversity.uniqueRootDomains} root domain(s). Source independence: ${lineage.independentRootSources} independent root source(s), dependency ratio ${lineage.dependencyRatio}.${guardWarning ? ` ${guardWarning}` : ""}`,
   });
+  if (lineage.singleSourceDependency) {
+    emit("trace", { agent: "claim_verifier", text: lineage.dependencyWarning + (lineage.editorGuidance ? ` | ${lineage.editorGuidance}` : "") });
+  }
   emit("agent_status", { agent: "claim_verifier", status: "done", latencyMs: verifierLatencyMs });
   emit("done", { final: true, verdict, publishGuidance, trustScore: diversity.score, partial: verdict !== "VERIFIED" });
 }
@@ -1561,6 +1787,7 @@ export {
   computeClaimDiversity,
   rootDomain,
   sourceCategory,
+  capVerdictForLineage,
   CLAIM_GUIDANCE,
   verifyClaims,
   buildRecommendations,

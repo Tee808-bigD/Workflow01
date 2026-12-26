@@ -175,6 +175,7 @@ export default function FindingsPanel({
   verificationBadges,
   trustScore,
   sourceDiversityScore,
+  lineage,
   trustDiversity,
   echoChamber,
   sources,
@@ -253,6 +254,55 @@ export default function FindingsPanel({
 
   const diversity =
     sourceDiversityScore ?? researchDocument?.metrics?.sourceDiversityScore ?? (trustDiversity || null);
+  const lineageData = useMemo(() => {
+    const l = lineage || {};
+    const doc = researchDocument || {};
+    const m = doc.metrics || {};
+    const clusters = l.lineageClusters?.length ? l.lineageClusters : doc.lineageClusters || [];
+    const sourceList = doc.sources?.length ? doc.sources : sources || [];
+    const domainSet = new Set(sourceList.map((s) => s.domain || hostOf(s.url)).filter(Boolean));
+    let totalSources = l.totalSources ?? m.totalSources ?? doc.totalSources;
+    if (totalSources == null) {
+      totalSources = clusters.length
+        ? clusters.reduce((sum, c) => sum + 1 + (c.sources?.length || 0), 0)
+        : sourceList.length;
+    }
+    let distinctDomains = l.distinctDomains ?? m.distinctDomains ?? doc.distinctDomains;
+    if (distinctDomains == null) distinctDomains = domainSet.size;
+    let independentRootSources = l.independentRootSources ?? m.independentRootSources ?? doc.independentRootSources;
+    if (independentRootSources == null) {
+      independentRootSources = clusters.length ? clusters.filter((c) => c.independent).length : distinctDomains;
+    }
+    let dependencyRatio = l.dependencyRatio ?? m.dependencyRatio ?? doc.dependencyRatio;
+    if (dependencyRatio == null) dependencyRatio = totalSources > 0 ? 1 - independentRootSources / totalSources : 0;
+    const singleSourceDependency = Boolean(
+      l.singleSourceDependency ??
+        m.singleSourceDependency ??
+        doc.singleSourceDependency ??
+        (totalSources > 0 && independentRootSources <= 1)
+    );
+    const dependencyWarning =
+      l.dependencyWarning ||
+      m.dependencyWarning ||
+      doc.dependencyWarning ||
+      (singleSourceDependency ? `Single-Source Dependency — ${totalSources} sources repeat 1 original claim` : "");
+    const editorGuidance = l.editorGuidance || m.editorGuidance || doc.editorGuidance || "";
+    const repeatCount = clusters.length
+      ? Math.max(...clusters.map((c) => 1 + (c.sources?.length || 0)))
+      : totalSources;
+    return {
+      totalSources,
+      distinctDomains,
+      independentRootSources,
+      dependencyRatio,
+      singleSourceDependency,
+      dependencyWarning,
+      editorGuidance,
+      clusters,
+      repeatCount,
+      sourceList,
+    };
+  }, [lineage, researchDocument, sources]);
   const answerText = synthesisText || researchDocument?.summary || "";
   const pipeline = useMemo(() => derivePipeline(events), [events]);
   const latestTrace = useMemo(() => latestTraceEvent(events), [events]);
@@ -291,6 +341,58 @@ export default function FindingsPanel({
 
   const toggleCard = (key) => {
     setExpandedCards((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const renderSourceLink = (src, key, opts = {}) => {
+    const url = src?.url || "";
+    const domain = src?.domain || hostOf(url);
+    const isHot = !!highlightUrls[url];
+    const isRoot = !!opts.root;
+    return (
+      <a
+        key={key}
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={`evidence-source${isHot ? " is-highlighted" : ""}`}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          padding: isRoot ? "10px 12px" : "7px 12px",
+          background: isHot ? "rgba(0,212,255,0.1)" : isRoot ? "rgba(0,212,255,0.07)" : "rgba(10,16,28,0.7)",
+          border: isHot
+            ? "1px solid rgba(0,212,255,0.6)"
+            : isRoot
+              ? "1px solid rgba(0,212,255,0.45)"
+              : "1px solid rgba(56,189,248,0.16)",
+          borderRadius: 6,
+          textDecoration: "none",
+          color: "#cbd5e1",
+          fontSize: 10,
+          transition: "all 0.2s",
+        }}
+      >
+        <img
+          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=16`}
+          alt=""
+          width={16}
+          height={16}
+          style={{ borderRadius: 2, flexShrink: 0 }}
+          loading="lazy"
+        />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 10, color: "#7dd3fc", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {isRoot ? `ROOT · ${src?.title || url}` : `↳ ${src?.title || url}`}
+          </div>
+          <div style={{ fontSize: 8, color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {domain}
+            {src?.verification ? ` · ${src.verification}` : ""}
+            {isRoot ? (opts.independent ? " · independent origin" : " · single-source cluster") : " · derivative"}
+          </div>
+        </div>
+      </a>
+    );
   };
 
   const handleBadgeClick = (finding) => {
@@ -598,6 +700,45 @@ export default function FindingsPanel({
               diversity == null ? "#64748b" : diversity >= 70 ? "#10b981" : diversity >= 40 ? "#f59e0b" : "#ef4444"
             }
           />
+          <StatCell label="TOTAL SOURCES" value={lineageData.totalSources} color="#e2e8f0" />
+          <StatCell label="DISTINCT DOMAINS" value={lineageData.distinctDomains} color="#e2e8f0" />
+          <StatCell
+            label="INDEPENDENT ROOTS"
+            value={lineageData.independentRootSources}
+            color={lineageData.independentRootSources <= 1 ? "#f59e0b" : "#10b981"}
+          />
+          <StatCell
+            label="DEPENDENCY RATIO"
+            value={`${Math.round((Number(lineageData.dependencyRatio) || 0) * 100)}%`}
+            color={lineageData.singleSourceDependency ? "#ef4444" : "#10b981"}
+          />
+        </div>
+      )}
+
+      {/* Single-source dependency warning badge */}
+      {hasActivity && lineageData.singleSourceDependency && (
+        <div
+          role="status"
+          style={{
+            marginBottom: 16,
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: "1px solid rgba(245,158,11,0.55)",
+            background: "rgba(245,158,11,0.1)",
+            fontSize: 10,
+            color: "#fbbf24",
+            lineHeight: 1.65,
+          }}
+        >
+          <div style={{ fontWeight: 700 }}>
+            ⚠️ Single-Source Dependency — {lineageData.repeatCount} sources repeat 1 original claim
+          </div>
+          <div style={{ color: "#fcd34d" }}>
+            {lineageData.independentRootSources} independent root source(s) · {lineageData.distinctDomains} distinct domain(s) · dependency ratio {Math.round((Number(lineageData.dependencyRatio) || 0) * 100)}%
+          </div>
+          {lineageData.editorGuidance && (
+            <div style={{ marginTop: 4, color: "#fde68a" }}>Editor: {lineageData.editorGuidance}</div>
+          )}
         </div>
       )}
 
@@ -1039,69 +1180,78 @@ export default function FindingsPanel({
                   >
                     SOURCES ({researchDocument?.sources?.length || sources.length})
                   </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {(researchDocument?.sources?.length ? researchDocument.sources : sources).map(
-                      (src, i) => {
-                        const isHot = !!highlightUrls[src.url];
+                  {lineageData.clusters.length > 0 ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {lineageData.clusters.map((cluster, ci) => {
+                        const allSources = lineageData.sourceList;
+                        const rootMeta =
+                          allSources.find((s) => s.url === cluster.rootUrl) || {
+                            title: cluster.rootClaimOrSource,
+                            url: cluster.rootUrl,
+                            domain: cluster.rootDomain || hostOf(cluster.rootUrl),
+                          };
                         return (
-                          <a
-                            key={`${src.url}-${i}`}
-                            href={src.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className={`evidence-source${isHot ? " is-highlighted" : ""}`}
+                          <div
+                            key={`cluster-${ci}`}
                             style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 10,
-                              padding: "8px 12px",
-                              background: isHot ? "rgba(0,212,255,0.1)" : "rgba(10,16,28,0.7)",
-                              border: `1px solid ${isHot ? "rgba(0,212,255,0.6)" : "rgba(56,189,248,0.16)"}`,
-                              borderRadius: 6,
-                              textDecoration: "none",
-                              color: "#cbd5e1",
-                              fontSize: 10,
-                              transition: "all 0.2s",
+                              border: "1px solid rgba(56,189,248,0.22)",
+                              borderRadius: 8,
+                              padding: 8,
+                              background: "rgba(5,10,20,0.4)",
                             }}
                           >
-                            <img
-                              src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(src.domain || hostOf(src.url))}&sz=16`}
-                              alt=""
-                              width={16}
-                              height={16}
-                              style={{ borderRadius: 2, flexShrink: 0 }}
-                              loading="lazy"
-                            />
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div
-                                style={{
-                                  fontSize: 10,
-                                  color: "#7dd3fc",
-                                  whiteSpace: "nowrap",
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                }}
-                              >
-                                {src.title}
-                              </div>
-                              <div
-                                style={{
-                                  fontSize: 8,
-                                  color: "#64748b",
-                                  whiteSpace: "nowrap",
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                }}
-                              >
-                                {src.domain || hostOf(src.url)}
-                                {src.verification ? ` · ${src.verification}` : ""}
-                              </div>
+                            <div
+                              style={{
+                                fontSize: 8,
+                                color: "#64748b",
+                                letterSpacing: "0.08em",
+                                marginBottom: 6,
+                              }}
+                            >
+                              PROVENANCE CLUSTER {ci + 1} · {cluster.independent ? "INDEPENDENT ROOT" : "SINGLE-SOURCE"} ·{" "}
+                              {1 + (cluster.sources?.length || 0)} source(s)
                             </div>
-                          </a>
+                            {renderSourceLink(rootMeta, `root-${ci}`, {
+                              root: true,
+                              independent: cluster.independent,
+                            })}
+                            {(cluster.sources || []).length > 0 && (
+                              <div
+                                style={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 6,
+                                  marginTop: 6,
+                                  marginLeft: 18,
+                                  paddingLeft: 10,
+                                  borderLeft: "1px dashed rgba(56,189,248,0.25)",
+                                }}
+                              >
+                                {(cluster.sources || []).map((s, si) => {
+                                  const meta = lineageData.sourceList.find((x) => x.url === s.url) || s;
+                                  return renderSourceLink(meta, `der-${ci}-${si}`);
+                                })}
+                              </div>
+                            )}
+                          </div>
                         );
-                      }
-                    )}
-                  </div>
+                      })}
+                      {(() => {
+                        const clustered = new Set();
+                        lineageData.clusters.forEach((c) => {
+                          if (c.rootUrl) clustered.add(c.rootUrl);
+                          (c.sources || []).forEach((s) => s.url && clustered.add(s.url));
+                        });
+                        return lineageData.sourceList
+                          .filter((s) => s.url && !clustered.has(s.url))
+                          .map((src, i) => renderSourceLink(src, `src-extra-${i}`));
+                      })()}
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      {lineageData.sourceList.map((src, i) => renderSourceLink(src, `src-${i}`))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1491,7 +1641,30 @@ export default function FindingsPanel({
               <br />
               <strong>Total Latency:</strong> {researchDocument.metrics.totalLatencyMs}ms |{" "}
               <strong>Total Tokens:</strong> {researchDocument.metrics.totalTokens}
+              <br />
+              <strong>Total Sources:</strong> {lineageData.totalSources} | <strong>Distinct Domains:</strong>{" "}
+              {lineageData.distinctDomains} | <strong>Independent Root Sources:</strong> {lineageData.independentRootSources} |{" "}
+              <strong>Dependency Ratio:</strong> {Math.round((Number(lineageData.dependencyRatio) || 0) * 100)}%
             </div>
+
+            {lineageData.singleSourceDependency && (
+              <div
+                style={{
+                  border: "1px solid #b45309",
+                  background: "#fff4d6",
+                  color: "#7c2d12",
+                  borderRadius: 6,
+                  padding: "10px 12px",
+                  marginBottom: 16,
+                  fontFamily: MONO,
+                  fontSize: 11,
+                }}
+              >
+                <strong>⚠️ Single-Source Dependency Warning</strong>
+                <div>{lineageData.dependencyWarning}</div>
+                {lineageData.editorGuidance && <div><em>{lineageData.editorGuidance}</em></div>}
+              </div>
+            )}
 
             {researchDocument.summary && (
               <>
@@ -1654,6 +1827,40 @@ export default function FindingsPanel({
                     <p style={{ fontSize: 10, color: "#666", marginTop: 4, whiteSpace: "pre-wrap" }}>
                       {(s.snippet || "").slice(0, 200)}
                     </p>
+                  </div>
+                ))}
+              </>
+            )}
+
+            {lineageData.clusters.length > 0 && (
+              <>
+                <h2
+                  style={{
+                    fontFamily: MONO,
+                    fontSize: 14,
+                    color: "#000",
+                    marginTop: 16,
+                    borderBottom: "1px solid #ccc",
+                    paddingBottom: 4,
+                  }}
+                >
+                  Source Lineage
+                </h2>
+                {lineageData.clusters.map((c, i) => (
+                  <div key={`print-lineage-${i}`} style={{ marginBottom: 8, fontSize: 11 }}>
+                    <div>
+                      <strong>Cluster {i + 1}: {c.rootClaimOrSource}</strong> ({c.independent ? "independent root" : "single-source cluster"})
+                    </div>
+                    {c.rootUrl && (
+                      <div style={{ marginLeft: 12 }}>
+                        ROOT: <a href={c.rootUrl} style={{ color: "#0645ad", wordBreak: "break-all" }}>{c.rootUrl}</a>
+                      </div>
+                    )}
+                    {(c.sources || []).map((s, j) => (
+                      <div key={j} style={{ marginLeft: 24 }}>
+                        ↳ <a href={s.url} style={{ color: "#0645ad", wordBreak: "break-all" }}>{s.title || s.url}</a> — {s.domain}
+                      </div>
+                    ))}
                   </div>
                 ))}
               </>

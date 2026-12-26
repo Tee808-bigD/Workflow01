@@ -104,6 +104,148 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
   const missing = doc.missingSources || [];
   const evidence = doc.evidence || [];
   const lowDiversity = score < 35;
+  const lineage = {
+    totalSources: doc.totalSources ?? diversity.totalSources ?? evidence.length,
+    distinctDomains:
+      doc.distinctDomains ??
+      diversity.distinctDomains ??
+      diversity.uniqueRootDomains ??
+      new Set(evidence.map((e) => e.rootDomain || e.domain).filter(Boolean)).size,
+    independentRootSources: doc.independentRootSources ?? diversity.independentRootSources ?? 0,
+    dependencyRatio: doc.dependencyRatio ?? diversity.dependencyRatio ?? 0,
+    singleSourceDependency: Boolean(doc.singleSourceDependency ?? diversity.singleSourceDependency ?? false),
+    dependencyWarning: doc.dependencyWarning || "",
+    editorGuidance: doc.editorGuidance || "",
+    clusters: doc.lineageClusters || [],
+  };
+  const repeatCount = lineage.clusters.length
+    ? Math.max(...lineage.clusters.map((c) => 1 + (c.sources?.length || 0)))
+    : lineage.totalSources;
+  const clusteredUrls = new Set();
+  lineage.clusters.forEach((c) => {
+    if (c.rootUrl) clusteredUrls.add(c.rootUrl);
+    (c.sources || []).forEach((s) => s.url && clusteredUrls.add(s.url));
+  });
+
+  const renderEvidenceCard = (e, i, role = "other") => {
+    const st = STANCE_STYLE[e.stance] || STANCE_STYLE.neutral;
+    const isRoot = role === "root";
+    return (
+      <article
+        key={e.url || `${role}-${i}`}
+        className="evidence-card"
+        style={{
+          padding: "14px 16px",
+          borderRadius: 10,
+          border: isRoot ? "1px solid rgba(0,212,255,0.55)" : `1px solid ${st.border}`,
+          background: isRoot ? "rgba(0,212,255,0.06)" : "rgba(6,11,22,0.6)",
+          display: "flex",
+          gap: 14,
+          flexWrap: "wrap",
+        }}
+      >
+        {e.image && e.image.url && (
+          <a href={e.url} target="_blank" rel="noopener noreferrer" style={{ flex: "0 0 120px", display: "block" }}>
+            <img
+              src={e.image.url}
+              alt={e.image.description || e.title || "Evidence image"}
+              loading="lazy"
+              style={{
+                width: 120,
+                height: 84,
+                objectFit: "cover",
+                borderRadius: 8,
+                border: "1px solid rgba(56,189,248,0.2)",
+                display: "block",
+              }}
+            />
+          </a>
+        )}
+        <div style={{ flex: "1 1 240px", minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+            <span
+              style={{
+                fontFamily: MONO,
+                fontSize: 8,
+                fontWeight: 700,
+                letterSpacing: "0.08em",
+                color: st.color,
+                background: st.bg,
+                border: `1px solid ${st.border}`,
+                borderRadius: 4,
+                padding: "2px 6px",
+              }}
+            >
+              {st.label}
+            </span>
+            {isRoot && (
+              <span
+                style={{
+                  fontFamily: MONO,
+                  fontSize: 8,
+                  fontWeight: 700,
+                  letterSpacing: "0.08em",
+                  color: "#00d4ff",
+                  background: "rgba(0,212,255,0.12)",
+                  border: "1px solid rgba(0,212,255,0.45)",
+                  borderRadius: 4,
+                  padding: "2px 6px",
+                }}
+              >
+                ROOT SOURCE
+              </span>
+            )}
+            {role === "derivative" && (
+              <span
+                style={{
+                  fontFamily: MONO,
+                  fontSize: 8,
+                  fontWeight: 700,
+                  letterSpacing: "0.08em",
+                  color: "#94a3b8",
+                  background: "rgba(148,163,184,0.1)",
+                  border: "1px solid rgba(148,163,184,0.3)",
+                  borderRadius: 4,
+                  padding: "2px 6px",
+                }}
+              >
+                DERIVATIVE
+              </span>
+            )}
+            <span style={{ fontFamily: MONO, fontSize: 9, color: "#64748b", wordBreak: "break-all" }}>
+              {e.rootDomain || e.domain}
+            </span>
+          </div>
+          <a
+            href={e.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: "block",
+              fontFamily: MONO,
+              fontSize: 12,
+              fontWeight: 700,
+              color: "#7dd3fc",
+              textDecoration: "none",
+              lineHeight: 1.5,
+              marginBottom: 6,
+              wordBreak: "break-word",
+            }}
+          >
+            {e.title} ↗
+          </a>
+          <div style={{ fontFamily: "Georgia, serif", fontSize: 12.5, color: "#cbd5e1", lineHeight: 1.7, marginBottom: 6 }}>
+            {e.explanation}
+          </div>
+          {e.snippet && (
+            <div style={{ fontFamily: MONO, fontSize: 9, color: "#64748b", lineHeight: 1.6, wordBreak: "break-word" }}>
+              “{e.snippet.slice(0, 180)}{e.snippet.length > 180 ? "…" : ""}”
+            </div>
+          )}
+        </div>
+      </article>
+    );
+  };
 
   return (
     <div
@@ -228,7 +370,70 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
             <div style={{ width: `${Math.max(0, Math.min(100, score))}%`, height: "100%", background: scoreColor }} />
           </div>
         </div>
+
+        {/* Source independence metrics */}
+        <div
+          style={{
+            border: "1px solid rgba(56,189,248,0.25)",
+            background: "rgba(6,11,22,0.6)",
+            borderRadius: 10,
+            padding: "12px 14px",
+            display: "grid",
+            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+            gap: 8,
+          }}
+        >
+          {[
+            { label: "TOTAL SOURCES", value: lineage.totalSources, color: "#e2e8f0" },
+            { label: "DISTINCT DOMAINS", value: lineage.distinctDomains, color: "#e2e8f0" },
+            {
+              label: "INDEPENDENT ROOT SOURCES",
+              value: lineage.independentRootSources,
+              color: lineage.independentRootSources <= 1 ? "#f59e0b" : "#10b981",
+            },
+            {
+              label: "DEPENDENCY RATIO",
+              value: `${Math.round((Number(lineage.dependencyRatio) || 0) * 100)}%`,
+              color: lineage.singleSourceDependency ? "#ef4444" : "#10b981",
+            },
+          ].map((m) => (
+            <div key={m.label}>
+              <div style={{ fontFamily: MONO, fontSize: 8, color: "#94a3b8", letterSpacing: "0.08em", marginBottom: 3 }}>
+                {m.label}
+              </div>
+              <div style={{ fontFamily: MONO, fontSize: 16, fontWeight: 700, color: m.color }}>{m.value}</div>
+            </div>
+          ))}
+        </div>
       </div>
+
+      {/* Single-source dependency warning */}
+      {lineage.singleSourceDependency && (
+        <div
+          role="status"
+          style={{
+            marginBottom: 14,
+            border: "1px solid rgba(245,158,11,0.55)",
+            background: "rgba(245,158,11,0.1)",
+            borderRadius: 8,
+            padding: "10px 14px",
+            fontFamily: MONO,
+            fontSize: 11,
+            color: "#fbbf24",
+            lineHeight: 1.6,
+          }}
+        >
+          <div style={{ fontWeight: 700 }}>
+            ⚠️ Single-Source Dependency — {repeatCount} sources repeat 1 original claim
+          </div>
+          <div style={{ color: "#fcd34d", fontSize: 10 }}>
+            {lineage.independentRootSources} independent root source(s) · {lineage.distinctDomains} distinct domain(s) · dependency ratio {Math.round((Number(lineage.dependencyRatio) || 0) * 100)}%
+          </div>
+          {lineage.editorGuidance && (
+            <div style={{ marginTop: 4, color: "#fde68a", fontSize: 10 }}>Editor: {lineage.editorGuidance}</div>
+          )}
+        </div>
+      )}
 
       {/* Guard warning */}
       {doc.guardWarning && (
@@ -354,97 +559,64 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
             No sources found for this claim. Treat it as unsupported until sources are added.
           </div>
         )}
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {evidence.map((e, i) => {
-            const st = STANCE_STYLE[e.stance] || STANCE_STYLE.neutral;
-            return (
-              <article
-                key={e.url || i}
-                className="evidence-card"
-                style={{
-                  padding: "14px 16px",
-                  borderRadius: 10,
-                  border: `1px solid ${st.border}`,
-                  background: "rgba(6,11,22,0.6)",
-                  display: "flex",
-                  gap: 14,
-                  flexWrap: "wrap",
-                }}
-              >
-                {e.image && e.image.url && (
-                  <a
-                    href={e.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ flex: "0 0 120px", display: "block" }}
-                  >
-                    <img
-                      src={e.image.url}
-                      alt={e.image.description || e.title || "Evidence image"}
-                      loading="lazy"
+        {lineage.clusters.length > 0 ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {lineage.clusters.map((cluster, ci) => {
+              const rootIdx = evidence.findIndex((e) => e.url === cluster.rootUrl);
+              const rootEv = rootIdx >= 0 ? evidence[rootIdx] : null;
+              const derivatives = (cluster.sources || [])
+                .map((s) => ({ src: s, ev: evidence.find((e) => e.url === s.url) }))
+                .filter((x) => x.ev);
+              return (
+                <div
+                  key={`pcluster-${ci}`}
+                  style={{
+                    border: "1px solid rgba(56,189,248,0.22)",
+                    borderRadius: 10,
+                    padding: 10,
+                    background: "rgba(5,10,20,0.4)",
+                  }}
+                >
+                  <div style={{ fontFamily: MONO, fontSize: 9, color: "#64748b", letterSpacing: "0.08em", marginBottom: 8 }}>
+                    PROVENANCE CLUSTER {ci + 1} · {cluster.independent ? "INDEPENDENT ROOT" : "SINGLE-SOURCE"} ·{" "}
+                    {1 + (cluster.sources?.length || 0)} source(s)
+                  </div>
+                  {rootEv ? (
+                    renderEvidenceCard(rootEv, rootIdx, "root")
+                  ) : (
+                    <div style={{ fontFamily: MONO, fontSize: 10, color: "#7dd3fc", wordBreak: "break-all" }}>
+                      ROOT SOURCE: {cluster.rootUrl || cluster.rootClaimOrSource}
+                    </div>
+                  )}
+                  {derivatives.length > 0 && (
+                    <div
                       style={{
-                        width: 120,
-                        height: 84,
-                        objectFit: "cover",
-                        borderRadius: 8,
-                        border: "1px solid rgba(56,189,248,0.2)",
-                        display: "block",
-                      }}
-                    />
-                  </a>
-                )}
-                <div style={{ flex: "1 1 240px", minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
-                    <span
-                      style={{
-                        fontFamily: MONO,
-                        fontSize: 8,
-                        fontWeight: 700,
-                        letterSpacing: "0.08em",
-                        color: st.color,
-                        background: st.bg,
-                        border: `1px solid ${st.border}`,
-                        borderRadius: 4,
-                        padding: "2px 6px",
+                        marginTop: 8,
+                        marginLeft: 16,
+                        paddingLeft: 12,
+                        borderLeft: "1px dashed rgba(56,189,248,0.25)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
                       }}
                     >
-                      {st.label}
-                    </span>
-                    <span style={{ fontFamily: MONO, fontSize: 9, color: "#64748b", wordBreak: "break-all" }}>
-                      {e.rootDomain || e.domain}
-                    </span>
-                  </div>
-                  <a
-                    href={e.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{
-                      display: "block",
-                      fontFamily: MONO,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: "#7dd3fc",
-                      textDecoration: "none",
-                      lineHeight: 1.5,
-                      marginBottom: 6,
-                      wordBreak: "break-word",
-                    }}
-                  >
-                    {e.title} ↗
-                  </a>
-                  <div style={{ fontFamily: "Georgia, serif", fontSize: 12.5, color: "#cbd5e1", lineHeight: 1.7, marginBottom: 6 }}>
-                    {e.explanation}
-                  </div>
-                  {e.snippet && (
-                    <div style={{ fontFamily: MONO, fontSize: 9, color: "#64748b", lineHeight: 1.6, wordBreak: "break-word" }}>
-                      “{e.snippet.slice(0, 180)}{e.snippet.length > 180 ? "…" : ""}”
+                      {derivatives.map(({ ev }, di) =>
+                        renderEvidenceCard(ev, evidence.indexOf(ev), "derivative")
+                      )}
                     </div>
                   )}
                 </div>
-              </article>
-            );
-          })}
-        </div>
+              );
+            })}
+            {evidence
+              .filter((e) => !clusteredUrls.has(e.url))
+              .map((e, i) => renderEvidenceCard(e, i, "other"))}
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {evidence.map((e, i) => renderEvidenceCard(e, i, "other"))}
+          </div>
+        )}
       </div>
 
       {/* Export toolbar */}
@@ -615,6 +787,25 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
             </tbody>
           </table>
 
+          {lineage.singleSourceDependency && (
+            <div
+              style={{
+                border: "1px solid #b45309",
+                background: "#fff4d6",
+                color: "#7c2d12",
+                padding: "10px 12px",
+                borderRadius: 6,
+                marginBottom: 10,
+                fontFamily: MONO,
+                fontSize: 10,
+              }}
+            >
+              <strong>⚠️ Single-Source Dependency Warning</strong>
+              <div>{lineage.dependencyWarning || `Single-Source Dependency — ${lineage.totalSources} sources repeat 1 original claim`}</div>
+              {lineage.editorGuidance && <div><em>{lineage.editorGuidance}</em></div>}
+            </div>
+          )}
+
           {doc.summary && (
             <>
               <h2 style={{ fontFamily: MONO, fontSize: 12, marginTop: 8, borderBottom: "1px solid #ccc", paddingBottom: 3 }}>Verifier Summary</h2>
@@ -634,6 +825,27 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
               <ul style={{ margin: "4px 0 8px 18px", fontSize: 11 }}>
                 {missing.map((h, i) => <li key={i}>{h}</li>)}
               </ul>
+            </>
+          )}
+
+          {lineage.clusters.length > 0 && (
+            <>
+              <h2 style={{ fontFamily: MONO, fontSize: 12, marginTop: 8, borderBottom: "1px solid #ccc", paddingBottom: 3 }}>Source Lineage</h2>
+              {lineage.clusters.map((c, i) => (
+                <div key={`print-cluster-${i}`} style={{ marginBottom: 8, fontSize: 11, breakInside: "avoid", pageBreakInside: "avoid" }}>
+                  <div><strong>Cluster {i + 1}: {c.rootClaimOrSource}</strong> ({c.independent ? "independent root" : "single-source cluster"})</div>
+                  {c.rootUrl && (
+                    <div style={{ marginLeft: 12 }}>
+                      ROOT: <a href={c.rootUrl} style={{ color: "#0645ad", wordBreak: "break-all" }}>{c.rootUrl}</a>
+                    </div>
+                  )}
+                  {(c.sources || []).map((s, j) => (
+                    <div key={j} style={{ marginLeft: 24 }}>
+                      ↳ <a href={s.url} style={{ color: "#0645ad", wordBreak: "break-all" }}>{s.title || s.url}</a> — {s.domain}
+                    </div>
+                  ))}
+                </div>
+              ))}
             </>
           )}
 
