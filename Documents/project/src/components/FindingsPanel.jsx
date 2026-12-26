@@ -275,17 +275,25 @@ export default function FindingsPanel({
     }
     let dependencyRatio = l.dependencyRatio ?? m.dependencyRatio ?? doc.dependencyRatio;
     if (dependencyRatio == null) dependencyRatio = totalSources > 0 ? 1 - independentRootSources / totalSources : 0;
-    const singleSourceDependency = Boolean(
-      l.singleSourceDependency ??
+    const singleSourceEcho = Boolean(
+      l.singleSourceEcho ??
+        m.singleSourceEcho ??
+        doc.singleSourceEcho ??
+        l.singleSourceDependency ??
         m.singleSourceDependency ??
         doc.singleSourceDependency ??
         (totalSources > 0 && independentRootSources <= 1)
     );
+    const singleSourceDependency = singleSourceEcho;
+    const rootCluster = clusters[0];
+    const rootClusterLabel = rootCluster
+      ? `${rootCluster.rootTitle || rootCluster.rootClaimOrSource || rootCluster.rootUrl || "unknown"}${rootCluster.rootDomain ? ` — ${rootCluster.rootDomain}` : ""}`
+      : "unknown";
     const dependencyWarning =
       l.dependencyWarning ||
       m.dependencyWarning ||
       doc.dependencyWarning ||
-      (singleSourceDependency ? `Single-Source Dependency — ${totalSources} sources repeat 1 original claim` : "");
+      (singleSourceEcho ? `Single-Source Echo: ${totalSources} sources across ${distinctDomains} domains trace to 1 origin (root: ${rootClusterLabel})` : "");
     const editorGuidance = l.editorGuidance || m.editorGuidance || doc.editorGuidance || "";
     const repeatCount = clusters.length
       ? Math.max(...clusters.map((c) => 1 + (c.sources?.length || 0)))
@@ -295,6 +303,7 @@ export default function FindingsPanel({
       distinctDomains,
       independentRootSources,
       dependencyRatio,
+      singleSourceEcho,
       singleSourceDependency,
       dependencyWarning,
       editorGuidance,
@@ -731,7 +740,7 @@ export default function FindingsPanel({
           }}
         >
           <div style={{ fontWeight: 700 }}>
-            ⚠️ Single-Source Dependency — {lineageData.repeatCount} sources repeat 1 original claim
+            ⚠️ {lineageData.dependencyWarning || `Single-Source Echo: ${lineageData.totalSources} sources across ${lineageData.distinctDomains} domains trace to 1 origin`}
           </div>
           <div style={{ color: "#fcd34d" }}>
             {lineageData.independentRootSources} independent root source(s) · {lineageData.distinctDomains} distinct domain(s) · dependency ratio {Math.round((Number(lineageData.dependencyRatio) || 0) * 100)}%
@@ -1660,7 +1669,7 @@ export default function FindingsPanel({
                   fontSize: 11,
                 }}
               >
-                <strong>⚠️ Single-Source Dependency Warning</strong>
+                <strong>⚠️ Single-Source Echo Warning</strong>
                 <div>{lineageData.dependencyWarning}</div>
                 {lineageData.editorGuidance && <div><em>{lineageData.editorGuidance}</em></div>}
               </div>

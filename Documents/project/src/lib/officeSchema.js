@@ -78,6 +78,12 @@ const SourceSchema = z.object({
   title: str.default(""),
   url: str.default(""),
   domain: str.default(""),
+  rootDomain: str.default(""),
+  canonicalUrl: str.default(""),
+  publishedAt: str.default(""),
+  citedUrls: strArr,
+  outboundLinks: strArr,
+  quotedStrings: strArr,
   snippet: str.default(""),
   verification: enumOf(VERDICTS, "UNVERIFIED"),
 });
@@ -87,6 +93,7 @@ const DEFAULT_LINEAGE = {
   distinctDomains: 0,
   independentRootSources: 0,
   dependencyRatio: 0,
+  singleSourceEcho: false,
   singleSourceDependency: false,
   dependencyWarning: "",
   editorGuidance: "",
@@ -96,11 +103,27 @@ const LineageSourceSchema = z.object({
   title: str.default(""),
   url: str.default(""),
   domain: str.default(""),
+  rootDomain: str.default(""),
+  canonicalUrl: str.default(""),
+  publishedAt: str.default(""),
+  role: str.default(""),
+  rootOrigin: z.boolean().catch(false),
 });
 
 const LineageClusterSchema = z.object({
   rootClaimOrSource: str.default(""),
   rootUrl: str.default(""),
+  rootDomain: str.default(""),
+  rootTitle: str.default(""),
+  rootPublishedAt: str.default(""),
+  rootOrigin: z.boolean().catch(true),
+  rootRole: str.default("root"),
+  rootBasis: str.default(""),
+  rootHasPrimaryEvidence: z.boolean().catch(false),
+  hasPrimaryEvidence: z.boolean().catch(false),
+  earliestPublishedAt: str.default(""),
+  latestPublishedAt: str.default(""),
+  clusterSize: z.coerce.number().catch(0),
   sources: z.array(LineageSourceSchema).catch([]),
   independent: z.boolean().catch(false),
 });
@@ -111,6 +134,7 @@ const LineageSchema = z
     distinctDomains: z.coerce.number().catch(0),
     independentRootSources: z.coerce.number().catch(0),
     dependencyRatio: z.coerce.number().catch(0),
+    singleSourceEcho: z.coerce.boolean().catch(false),
     singleSourceDependency: z.coerce.boolean().catch(false),
     dependencyWarning: str.default(""),
     editorGuidance: str.default(""),
@@ -128,6 +152,7 @@ const MetricsSchema = z
     distinctDomains: z.coerce.number().catch(0),
     independentRootSources: z.coerce.number().catch(0),
     dependencyRatio: z.coerce.number().catch(0),
+    singleSourceEcho: z.coerce.boolean().catch(false),
     singleSourceDependency: z.coerce.boolean().catch(false),
     dependencyWarning: str.default(""),
     editorGuidance: str.default(""),
@@ -229,8 +254,8 @@ export function lowDiversityWarning(doc) {
 /** Single-source dependency warning line, or "" when sources are independent. */
 export function lineageWarning(doc) {
   const l = doc?.lineage;
-  if (!l?.singleSourceDependency) return "";
-  return l.dependencyWarning || `Single-Source Dependency — ${l.totalSources || 0} sources repeat 1 original claim`;
+  if (!l || !(l.singleSourceEcho || l.singleSourceDependency)) return "";
+  return l.dependencyWarning || `Single-Source Echo: ${l.totalSources || 0} sources across ${l.distinctDomains || 0} domains trace to 1 origin`;
 }
 
 function lineageFieldsFromDoc(rawDoc, sources) {
@@ -259,19 +284,30 @@ function lineageFieldsFromDoc(rawDoc, sources) {
   const dependencyRatio = Number.isFinite(ratioRaw)
     ? Math.max(0, Math.min(1, Math.round(ratioRaw * 100) / 100))
     : 0;
+  const singleSourceEcho = Boolean(
+    l.singleSourceEcho ??
+      m.singleSourceEcho ??
+      doc.singleSourceEcho ??
+      div.singleSourceEcho ??
+      (totalSources > 0 && independentRootSources <= 1)
+  );
   const singleSourceDependency = Boolean(
     l.singleSourceDependency ??
       m.singleSourceDependency ??
       doc.singleSourceDependency ??
       div.singleSourceDependency ??
-      (totalSources > 0 && independentRootSources <= 1)
+      singleSourceEcho
   );
   const clusters = Array.isArray(doc.lineageClusters) ? doc.lineageClusters : [];
+  const rootCluster = clusters[0];
+  const rootLabel = rootCluster
+    ? `${rootCluster.rootTitle || rootCluster.rootClaimOrSource || rootCluster.rootUrl || "unknown"}${rootCluster.rootDomain ? ` — ${rootCluster.rootDomain}` : ""}`
+    : "unknown";
   const dependencyWarning = String(
     l.dependencyWarning ??
       m.dependencyWarning ??
       doc.dependencyWarning ??
-      (singleSourceDependency ? `Single-Source Dependency — ${totalSources} sources repeat 1 original claim` : "")
+      (singleSourceEcho ? `Single-Source Echo: ${totalSources} sources across ${distinctDomains} domains trace to 1 origin (root: ${rootLabel})` : "")
   );
   const editorGuidance = String(l.editorGuidance ?? m.editorGuidance ?? doc.editorGuidance ?? "");
   return {
@@ -280,6 +316,7 @@ function lineageFieldsFromDoc(rawDoc, sources) {
       distinctDomains,
       independentRootSources,
       dependencyRatio,
+      singleSourceEcho,
       singleSourceDependency,
       dependencyWarning,
       editorGuidance,

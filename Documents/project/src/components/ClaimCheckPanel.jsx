@@ -113,11 +113,25 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
       new Set(evidence.map((e) => e.rootDomain || e.domain).filter(Boolean)).size,
     independentRootSources: doc.independentRootSources ?? diversity.independentRootSources ?? 0,
     dependencyRatio: doc.dependencyRatio ?? diversity.dependencyRatio ?? 0,
-    singleSourceDependency: Boolean(doc.singleSourceDependency ?? diversity.singleSourceDependency ?? false),
+    singleSourceEcho: Boolean(
+      doc.singleSourceEcho ?? diversity.singleSourceEcho ?? doc.singleSourceDependency ?? diversity.singleSourceDependency ?? false
+    ),
+    singleSourceDependency: Boolean(
+      doc.singleSourceDependency ?? diversity.singleSourceDependency ?? doc.singleSourceEcho ?? diversity.singleSourceEcho ?? false
+    ),
     dependencyWarning: doc.dependencyWarning || "",
     editorGuidance: doc.editorGuidance || "",
     clusters: doc.lineageClusters || [],
   };
+  const rootCluster = lineage.clusters[0];
+  const rootClusterLabel = rootCluster
+    ? `${rootCluster.rootTitle || rootCluster.rootClaimOrSource || rootCluster.rootUrl || "unknown"}${rootCluster.rootDomain ? ` — ${rootCluster.rootDomain}` : ""}`
+    : "unknown";
+  const echoWarning =
+    lineage.dependencyWarning ||
+    (lineage.singleSourceEcho
+      ? `Single-Source Echo: ${lineage.totalSources} sources across ${lineage.distinctDomains} domains trace to 1 origin (root: ${rootClusterLabel})`
+      : "");
   const repeatCount = lineage.clusters.length
     ? Math.max(...lineage.clusters.map((c) => 1 + (c.sources?.length || 0)))
     : lineage.totalSources;
@@ -424,7 +438,7 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
           }}
         >
           <div style={{ fontWeight: 700 }}>
-            ⚠️ Single-Source Dependency — {repeatCount} sources repeat 1 original claim
+            ⚠️ {echoWarning || `Single-Source Echo: ${lineage.totalSources} sources across ${lineage.distinctDomains} domains trace to 1 origin`}
           </div>
           <div style={{ color: "#fcd34d", fontSize: 10 }}>
             {lineage.independentRootSources} independent root source(s) · {lineage.distinctDomains} distinct domain(s) · dependency ratio {Math.round((Number(lineage.dependencyRatio) || 0) * 100)}%
@@ -637,6 +651,7 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
             {[
               { value: "md", label: "MD" },
               { value: "json", label: "JSON" },
+              { value: "csv", label: "CSV" },
             ].map((fmt) => (
               <button
                 key={fmt.value}
@@ -800,8 +815,8 @@ export default function ClaimCheckPanel({ claimResult, isRunning, isComplete, of
                 fontSize: 10,
               }}
             >
-              <strong>⚠️ Single-Source Dependency Warning</strong>
-              <div>{lineage.dependencyWarning || `Single-Source Dependency — ${lineage.totalSources} sources repeat 1 original claim`}</div>
+              <strong>⚠️ Single-Source Echo Warning</strong>
+              <div>{echoWarning || `Single-Source Echo: ${lineage.totalSources} sources across ${lineage.distinctDomains} domains trace to 1 origin`}</div>
               {lineage.editorGuidance && <div><em>{lineage.editorGuidance}</em></div>}
             </div>
           )}

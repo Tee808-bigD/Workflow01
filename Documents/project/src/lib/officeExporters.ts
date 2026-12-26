@@ -154,14 +154,16 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     ["Total latency (ms)", (doc.metrics as any)?.totalLatencyMs || 0],
   ];
   if (warn) rows.splice(5, 0, ["⚠ Warning", warn]);
-  const lineage = doc.lineage || { totalSources: 0, distinctDomains: 0, independentRootSources: 0, dependencyRatio: 0, singleSourceDependency: false, dependencyWarning: "", editorGuidance: "" };
+  const lineage = doc.lineage || { totalSources: 0, distinctDomains: 0, independentRootSources: 0, dependencyRatio: 0, singleSourceEcho: false, singleSourceDependency: false, dependencyWarning: "", editorGuidance: "" };
+  const echoActive = Boolean(lineage.singleSourceEcho || lineage.singleSourceDependency);
   rows.push(["Total Sources", lineage.totalSources || doc.sources.length]);
   rows.push(["Distinct Domains", lineage.distinctDomains || (doc.metrics as any)?.domains?.length || 0]);
   rows.push(["Independent Root Sources", lineage.independentRootSources || 0]);
   rows.push(["Dependency Ratio", `${Math.round((Number(lineage.dependencyRatio) || 0) * 100)}%`]);
-  if (lineage.singleSourceDependency) {
+  rows.push(["Single-Source Echo", echoActive ? "YES" : "NO"]);
+  if (echoActive) {
     const depRows: [string, any][] = [
-      ["⚠ Single-Source Dependency", lineage.dependencyWarning || `Single-Source Dependency — ${lineage.totalSources || doc.sources.length} sources repeat 1 original claim`],
+      ["⚠ Single-Source Echo", lineage.dependencyWarning || lineageWarning(doc) || `Single-Source Echo: ${lineage.totalSources || doc.sources.length} sources across ${lineage.distinctDomains || 0} domains trace to 1 origin`],
     ];
     if (lineage.editorGuidance) depRows.push(["Editor Guidance", lineage.editorGuidance]);
     rows.splice(5, 0, ...depRows);
@@ -175,7 +177,7 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     else cell.value = value;
     cell.alignment = { wrapText: true, vertical: "top" };
     if (field === "Verdict") paint(cell, STATUS_FILL[es.verdict]);
-    if (field === "⚠ Warning" || String(field).startsWith("⚠ Single-Source")) paint(cell, { fill: "FFEB9C", font: "9C0006" });
+    if (field === "⚠ Warning" || String(field).startsWith("⚠ Single-Source") || field === "Single-Source Echo") paint(cell, { fill: "FFEB9C", font: "9C0006" });
     if (field === "Editor Guidance") cell.font = { italic: true, color: { argb: "FF9C0006" } };
   }
   s1.getColumn(1).width = 30;
@@ -249,26 +251,28 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
     { key: "derived", width: 54 },
     { key: "domain", width: 24 },
     { key: "type", width: 34 },
+    { key: "published", width: 24 },
   ];
-  sLin.addRow(["Root Source", "Derived URL", "Domain", "Dependency Type"]);
-  styleHeaderRow(sLin, 4);
+  sLin.addRow(["Root Source", "Derived URL", "Domain", "Dependency Type", "Published"]);
+  styleHeaderRow(sLin, 5);
   const lineageClusters = doc.lineageClusters || [];
   if (!lineageClusters.length) {
-    const r = sLin.addRow(["No lineage clusters recorded.", "", "", ""]);
+    const r = sLin.addRow(["No lineage clusters recorded.", "", "", "", ""]);
     r.getCell(1).alignment = { wrapText: true, vertical: "top" };
   } else {
     lineageClusters.forEach((c) => {
-      const rootType = c.independent ? "Root source (independent)" : "Root source (single-source)";
-      const rootRow = sLin.addRow([cleanText(c.rootClaimOrSource, 200), "", c.rootUrl ? hostOf(c.rootUrl) : "", rootType]);
+      const rootType = c.independent ? "ROOT ORIGIN (independent)" : "ROOT ORIGIN (single-source echo)";
+      const rootRow = sLin.addRow([cleanText(c.rootTitle || c.rootClaimOrSource, 200), "", c.rootDomain || (c.rootUrl ? hostOf(c.rootUrl) : ""), rootType, c.rootPublishedAt || ""]);
       rootRow.getCell(1).alignment = { wrapText: true, vertical: "top" };
       linkCell(rootRow.getCell(2), c.rootUrl, safeHttpUrl(c.rootUrl) || c.rootUrl || "");
       paint(rootRow.getCell(4), c.independent ? STATUS_FILL.VERIFIED : STATUS_FILL.PARTIAL);
       (c.sources || []).forEach((s) => {
         const depRow = sLin.addRow([
-          cleanText(c.rootClaimOrSource, 200),
+          cleanText(c.rootTitle || c.rootClaimOrSource, 200),
           "",
-          s.domain || hostOf(s.url),
-          c.independent ? "Derivative — repeats root" : "Derivative — single-source cluster",
+          s.rootDomain || s.domain || hostOf(s.url),
+          c.independent ? "DERIVATIVE — repeats root" : "DERIVATIVE — single-source cluster",
+          s.publishedAt || "",
         ]);
         depRow.getCell(1).alignment = { wrapText: true, vertical: "top" };
         linkCell(depRow.getCell(2), s.url, safeHttpUrl(s.url) || s.url || "");
@@ -366,8 +370,8 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
   s6.addRow(["Distinct domains", lineage.distinctDomains || 0]);
   s6.addRow(["Independent root sources", lineage.independentRootSources || 0]);
   s6.addRow(["Dependency ratio", Number(lineage.dependencyRatio) || 0]);
-  s6.addRow(["Single-source dependency", lineage.singleSourceDependency ? "YES" : "NO"]);
-  if (lineage.singleSourceDependency) {
+  s6.addRow(["Single-source echo", (lineage.singleSourceEcho || lineage.singleSourceDependency) ? "YES" : "NO"]);
+  if (lineage.singleSourceEcho || lineage.singleSourceDependency) {
     s6.addRow(["Dependency warning", lineage.dependencyWarning || ""]);
     if (lineage.editorGuidance) s6.addRow(["Editor guidance", lineage.editorGuidance]);
   }
@@ -474,17 +478,17 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
 
   const lineage = doc.lineage;
   const lineageClusters = doc.lineageClusters || [];
-  if (lineage?.singleSourceDependency) {
+  if (lineage && (lineage.singleSourceEcho || lineage.singleSourceDependency)) {
     const depLines = [
       new Paragraph({
         spacing: { after: 60 },
-        children: [new TextRun({ text: "SINGLE-SOURCE DEPENDENCY WARNING", bold: true, color: "9C0006", size: 22 })],
+        children: [new TextRun({ text: "SINGLE-SOURCE ECHO WARNING", bold: true, color: "9C0006", size: 22 })],
       }),
       new Paragraph({
         spacing: { after: 60 },
         children: [
           new TextRun({
-            text: `⚠ ${lineage.dependencyWarning || lineageWarning(doc) || `Single-Source Dependency — ${lineage.totalSources} sources repeat 1 original claim`}`,
+            text: `⚠ ${lineage.dependencyWarning || lineageWarning(doc) || "Single-Source Echo: multiple sources trace to 1 origin"}`,
             bold: true,
             color: "9C0006",
             size: 21,
@@ -755,7 +759,7 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
         new Paragraph({
           spacing: { before: 100, after: 40 },
           children: [
-            new TextRun({ text: `Cluster ${i + 1}: ${cleanText(c.rootClaimOrSource, 200)} `, bold: true, size: 20 }),
+            new TextRun({ text: `Cluster ${i + 1}: ${cleanText(c.rootTitle || c.rootClaimOrSource, 200)} `, bold: true, size: 20 }),
             new TextRun({
               text: `[${c.independent ? "independent root" : "single-source cluster"}]`,
               size: 18,
@@ -770,7 +774,7 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
             bullet: { level: 0 },
             spacing: { after: 20 },
             children: [
-              new TextRun({ text: "ROOT: ", bold: true, size: 18 }),
+              new TextRun({ text: `ROOT ORIGIN${c.rootPublishedAt ? ` (${c.rootPublishedAt})` : ""}: `, bold: true, size: 18 }),
               new ExternalHyperlink({
                 link: safeHttpUrl(c.rootUrl),
                 children: [new TextRun({ text: c.rootUrl, style: "Hyperlink", color: "0563C1", underline: {}, size: 18 })],
@@ -786,7 +790,7 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
             bullet: { level: 1 },
             spacing: { after: 20 },
             children: [
-              new TextRun({ text: `↳ ${cleanText(s.title || s.url, 120)} (${s.domain || hostOf(s.url)}) `, size: 18, color: "475569" }),
+              new TextRun({ text: `↳ DERIVATIVE: ${cleanText(s.title || s.url, 120)} (${s.domain || hostOf(s.url)})${s.publishedAt ? ` — ${s.publishedAt}` : ""} `, size: 18, color: "475569" }),
               ...(safe
                 ? [new ExternalHyperlink({ link: safe, children: [new TextRun({ text: safe, style: "Hyperlink", color: "0563C1", underline: {}, size: 16 })] })]
                 : []),

@@ -448,6 +448,8 @@ function parseRssItems(xml, count) {
     const title = stripHtml(decodeXmlEntities(rawTitle));
     let link = decodeXmlEntities(rawLink).trim();
     const snippet = stripHtml(decodeXmlEntities(rawDesc)).slice(0, 500);
+    const rawDate = (block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i) || [])[1] || (block.match(/<published>([\s\S]*?)<\/published>/i) || [])[1] || "";
+    const publishedAt = normalizePublishedAt(decodeXmlEntities(rawDate));
     let domain = "";
     try { domain = new URL(link).hostname.replace(/^www\./, ""); } catch {}
     // Bing News RSS wraps publisher links in a bing.com redirect. Decode the real URL.
@@ -470,7 +472,7 @@ function parseRssItems(xml, count) {
     if (!title || !link.startsWith("http") || !domain) continue;
     if (/(^|\.)bing\.com$/.test(domain) || domain === "news.google.com" || domain === "google.com") continue;
     if (items.some((x) => x.url === link)) continue;
-    items.push({ title, url: link, snippet, domain });
+    items.push({ title, url: link, snippet, domain, publishedAt });
     if (items.length >= count) break;
   }
   return items;
@@ -546,7 +548,7 @@ async function pubmedRequest(query, count, signal) {
     const title = stripHtml(String(rec?.title || `PubMed article ${id}`)).replace(/\.$/, "");
     const authors = (rec?.authors || []).slice(0, 3).map((a) => a.name).filter(Boolean).join(", ");
     const snippet = [rec?.fulljournalname || rec?.source, rec?.pubdate, authors].filter(Boolean).join(". ").slice(0, 500);
-    results.push({ title, url: `https://pubmed.ncbi.nlm.nih.gov/${id}/`, snippet, domain: "pubmed.ncbi.nlm.nih.gov" });
+    results.push({ title, url: `https://pubmed.ncbi.nlm.nih.gov/${id}/`, snippet, domain: "pubmed.ncbi.nlm.nih.gov", publishedAt: normalizePublishedAt(rec?.pubdate) });
     if (results.length >= count) break;
   }
   return { status, results, images: [], error: null };
@@ -566,8 +568,9 @@ async function arxivRequest(query, count, signal) {
     const title = stripHtml(decodeXmlEntities((entry.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || "").replace(/\s+/g, " ")).trim();
     const id = decodeXmlEntities((entry.match(/<id>([\s\S]*?)<\/id>/i) || [])[1] || "").trim();
     const summary = stripHtml(decodeXmlEntities((entry.match(/<summary>([\s\S]*?)<\/summary>/i) || [])[1] || "").replace(/\s+/g, " ")).slice(0, 500);
+    const rawDate = (entry.match(/<published>([\s\S]*?)<\/published>/i) || [])[1] || "";
     if (!title || !id.startsWith("http")) continue;
-    results.push({ title, url: id.replace(/^http:\/\//, "https://"), snippet: summary, domain: "arxiv.org" });
+    results.push({ title, url: id.replace(/^http:\/\//, "https://"), snippet: summary, domain: "arxiv.org", publishedAt: normalizePublishedAt(rawDate) });
     if (results.length >= count) break;
   }
   return { status, results, images: [], error: null };
@@ -590,7 +593,7 @@ async function hackerNewsRequest(query, count, signal) {
     const snippet = stripHtml(String(hit.story_text || hit.comment_text || "")).replace(/\s+/g, " ").slice(0, 400) ||
       (hit.points ? `${hit.points} points on Hacker News` : "");
     if (!title) continue;
-    results.push({ title, url: link, snippet, domain });
+    results.push({ title, url: link, snippet, domain, publishedAt: normalizePublishedAt(hit.created_at) });
     if (results.length >= count) break;
   }
   return { status, results, images: [], error: null };
@@ -618,7 +621,7 @@ async function searchWeb(query, { signal = null, emit = null, agent = "unknown",
       if (!r || !r.url || seenUrls.has(r.url)) continue;
       if (sources.length >= maxLinks) break;
       seenUrls.add(r.url);
-      sources.push(r);
+      sources.push(enrichSource(r));
     }
   };
   const addImages = (list) => {
@@ -1217,6 +1220,7 @@ async function handleSynthesize(payload, emit, signal) {
     distinctDomains: lineage.distinctDomains,
     independentRootSources: lineage.independentRootSources,
     dependencyRatio: lineage.dependencyRatio,
+    singleSourceEcho: lineage.singleSourceEcho,
     singleSourceDependency: lineage.singleSourceDependency,
     dependencyWarning: lineage.dependencyWarning,
     editorGuidance: lineage.editorGuidance,
@@ -1313,11 +1317,16 @@ async function handleSynthesize(payload, emit, signal) {
   emit("trace", { agent: "system", text: "Generating structured research document..." });
 
   const verificationByUrl = new Map(sourceVerifications(claimVerification.claims, allSources).map((s) => [s.url, s.verification]));
-  const researchSources = allSources.map((s) => ({
-    title: s.title, url: s.url, domain: s.domain, snippet: s.snippet,
-    verification: verificationByUrl.get(s.url) || "UNVERIFIED",
-    usedBy: researchResults.filter((r) => (r.sources || []).some((rs) => rs.url === s.url)).map((r) => `researcher_${r.index}`),
-  }));
+  const researchSources = allSources.map((s) => {
+    const enriched = enrichSource(s);
+    return {
+      title: enriched.title, url: enriched.url, domain: enriched.domain, snippet: enriched.snippet,
+      rootDomain: enriched.rootDomain, canonicalUrl: enriched.canonicalUrl, publishedAt: enriched.publishedAt,
+      citedUrls: enriched.citedUrls, outboundLinks: enriched.outboundLinks, quotedStrings: enriched.quotedStrings,
+      verification: verificationByUrl.get(s.url) || "UNVERIFIED",
+      usedBy: researchResults.filter((r) => (r.sources || []).some((rs) => rs.url === s.url)).map((r) => `researcher_${r.index}`),
+    };
+  });
   const statusByResult = new Map(claimVerification.byResult.map((v) => [v.index, v.status]));
 
   const countTokens = (u) => Number(u?.total_tokens || 0) || (Number(u?.prompt_tokens || 0) + Number(u?.completion_tokens || 0));
@@ -1439,9 +1448,93 @@ function rootDomain(input) {
 
 // ─── Source independence / provenance lineage ───────────────
 // Multiple articles across different domains can repeat one original claim.
-// Group sources by original origin: same root domain, near-duplicate text,
-// same quoted sentence, or same primary attribution (e.g. one TED talk).
+// Group sources by original origin: same canonical/cited URL or root domain,
+// 6+ word quote/n-gram overlap or >35% snippet Jaccard + same entity/claim,
+// same primary document title, or same primary attribution.
 const LINEAGE_INDEPENDENT_CATEGORIES = new Set(["official", "peer_reviewed", "independent_reporting"]);
+const LINEAGE_STOPWORDS = new Set([
+  "the", "and", "for", "that", "this", "with", "from", "are", "was", "were", "have", "has", "had",
+  "not", "but", "you", "your", "they", "their", "will", "would", "can", "could", "should", "about",
+  "into", "more", "than", "then", "when", "what", "which", "who", "how", "why", "all", "any",
+  "its", "it's", "also", "been", "being", "after", "before", "over", "under", "between", "while",
+  "said", "says", "according", "report", "reports", "reported", "study", "studies", "researchers",
+  "people", "one", "two", "three", "new", "may", "might", "very", "just", "like", "some", "many",
+]);
+
+function canonicalUrl(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return "";
+  try {
+    const u = new URL(raw);
+    u.hash = "";
+    u.hostname = u.hostname.toLowerCase().replace(/^www\./, "");
+    const drop = new Set(["ref", "oc", "cid", "mkt", "fbclid", "gclid", "dclid", "igshid", "mc_cid", "mc_eid", "source"]);
+    for (const k of [...u.searchParams.keys()]) {
+      const lk = k.toLowerCase();
+      if (drop.has(lk) || lk.startsWith("utm_")) u.searchParams.delete(k);
+    }
+    u.pathname = (u.pathname || "/").replace(/\/+$/, "") || "/";
+    const qs = u.searchParams.toString();
+    return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname}${qs ? `?${qs}` : ""}`;
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
+function normalizePublishedAt(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const t = Date.parse(raw);
+  if (!Number.isNaN(t)) return new Date(t).toISOString();
+  return raw.slice(0, 40);
+}
+
+function extractUrlsFromText(text) {
+  const matches = String(text || "").match(/https?:\/\/[^\s"'<>)\]]+/gi) || [];
+  return matches.map((u) => u.replace(/[.,;:!?]+$/, ""));
+}
+
+function extractQuotedStrings(text) {
+  const matches = String(text || "").match(/["“]([^"”]{12,240})["”]/g) || [];
+  return matches.map((q) => q.replace(/["“”]/g, "").trim()).filter(Boolean);
+}
+
+function enrichSource(source) {
+  const url = String(source?.url || "").trim();
+  const dom = rootDomain(source?.domain || url);
+  const title = String(source?.title || "").trim();
+  const snippet = String(source?.snippet || "");
+  const canonical = canonicalUrl(url) || url;
+  const cited = new Set();
+  for (const u of [...(source?.citedUrls || []), ...(source?.outboundLinks || [])]) {
+    const c = canonicalUrl(u);
+    if (c && c !== canonical) cited.add(c);
+  }
+  for (const u of extractUrlsFromText(`${title} ${snippet}`)) {
+    const c = canonicalUrl(u);
+    if (c && c !== canonical) cited.add(c);
+  }
+  const quoted = [...new Set([
+    ...(Array.isArray(source?.quotedStrings) ? source.quotedStrings.map((q) => String(q).trim()).filter(Boolean) : []),
+    ...extractQuotedStrings(`${title} ${snippet}`),
+  ])];
+  const publishedAt = normalizePublishedAt(
+    source?.publishedAt || source?.published_date || source?.pubDate || source?.published || source?.date
+  );
+  return {
+    ...source,
+    url,
+    canonicalUrl: canonical,
+    domain: dom || source?.domain || "",
+    rootDomain: dom,
+    title,
+    snippet,
+    publishedAt,
+    citedUrls: [...cited],
+    outboundLinks: [...cited],
+    quotedStrings: quoted,
+  };
+}
 
 function lineageKeywords(source) {
   return new Set(keywords(`${source?.title || ""} ${source?.snippet || ""}`));
@@ -1454,9 +1547,75 @@ function jaccardSimilarity(a, b) {
   return inter / (a.size + b.size - inter);
 }
 
-function quotedPhrases(text) {
-  const matches = String(text || "").match(/["“]([^"”]{20,200})["”]/g) || [];
-  return new Set(matches.map((q) => q.replace(/["“”]/g, "").trim().toLowerCase()).filter(Boolean));
+function quotedPhrases(text, explicit) {
+  const list = [...extractQuotedStrings(text), ...(Array.isArray(explicit) ? explicit : [])];
+  return new Set(list.map((q) => String(q).toLowerCase().replace(/\s+/g, " ").trim()).filter(Boolean));
+}
+
+function lineageWordTokens(text) {
+  return String(text || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 1);
+}
+
+function lineageContentSet(text) {
+  return new Set(lineageWordTokens(text).filter((w) => w.length > 2 && !LINEAGE_STOPWORDS.has(w)));
+}
+
+function hasSharedWordRun(aTokens, bTokens, size = 6) {
+  if (aTokens.length < size || bTokens.length < size) return false;
+  const grams = new Set();
+  for (let i = 0; i <= aTokens.length - size; i++) grams.add(aTokens.slice(i, i + size).join(" "));
+  for (let i = 0; i <= bTokens.length - size; i++) {
+    if (grams.has(bTokens.slice(i, i + size).join(" "))) return true;
+  }
+  return false;
+}
+
+const ENTITY_STOP = new Set([
+  "The", "A", "An", "This", "That", "These", "Those", "In", "On", "At", "For", "And", "But", "However",
+  "New", "Study", "Research", "Report", "According", "Source", "Sources", "It", "Its", "They", "We", "You",
+  "How", "Why", "What", "When", "Where", "Who", "Can", "Could", "Should", "Would", "Will", "Is", "Are",
+  "Was", "Were", "One", "Two", "Three", "More", "Most", "Some", "Many", "Also", "After", "Before", "Yet",
+  "People", "Experts", "Scientists", "Doctors", "Health", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+  "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July", "August", "September",
+  "October", "November", "December", "Published", "Updated", "Breaking", "Watch", "Read", "Video", "Photo",
+]);
+
+function lineageEntities(text) {
+  const ents = new Set();
+  const cleaned = String(text || "").replace(/[“”"']/g, " ");
+  const matches = cleaned.match(/\b(?:[A-Z][a-zA-Z0-9&.-]+)(?:\s+(?:[A-Z][a-zA-Z0-9&.-]+|of|for|and|the|de|van|von)){0,5}/g) || [];
+  for (const raw of matches) {
+    const tokens = raw.trim().replace(/\s+/g, " ").split(" ").filter(Boolean);
+    while (tokens.length && ENTITY_STOP.has(tokens[0])) tokens.shift();
+    if (!tokens.length) continue;
+    if (tokens.length === 1 && (tokens[0].length < 4 || /^[A-Z]$/.test(tokens[0]))) continue;
+    ents.add(tokens.join(" ").toLowerCase());
+  }
+  return ents;
+}
+
+function primaryDocumentKeys(source) {
+  const text = `${source?.title || ""} ${source?.snippet || ""}`;
+  const keys = new Set();
+  for (const k of source?.primaryDocuments || source?.documentTitles || []) {
+    const nk = String(k || "").toLowerCase().replace(/\s+/g, " ").trim();
+    if (nk.length >= 8) keys.add(nk);
+  }
+  for (const q of quotedPhrases(text, source?.quotedStrings)) {
+    if (q.length >= 12 && /\b(report|study|survey|review|talk|paper|release|analysis|index|plan|act|bill)\b/.test(q)) keys.add(q);
+  }
+  const patterns = [
+    /\b((?:19|20)\d{2}\s+[^.,;\n]{2,45}?\s+(?:report|study|survey|review|white paper|analysis|index))\b/gi,
+    /\b([A-Z][\w&.'-]+(?:\s+(?:[A-Z][\w&.'-]+|of|for|and|the)){0,5}\s+(?:Report|Study|Survey|Review|White Paper|Press Release|Annual Report|TED Talk))\b/g,
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(text))) {
+      const k = m[1].toLowerCase().replace(/\s+/g, " ").trim();
+      if (k.length >= 12) keys.add(k);
+    }
+  }
+  return keys;
 }
 
 function primaryAttribution(text) {
@@ -1465,15 +1624,26 @@ function primaryAttribution(text) {
   return m ? m[1].trim().toLowerCase().replace(/\s+/g, " ") : "";
 }
 
+function setsIntersect(a, b) {
+  for (const x of a) if (b.has(x)) return true;
+  return false;
+}
+
+function intersectionCount(a, b) {
+  let c = 0;
+  for (const x of a) if (b.has(x)) c++;
+  return c;
+}
+
 function capVerdictForLineage(verdict, lineage) {
-  if (!lineage || !lineage.singleSourceDependency) return verdict;
+  if (!lineage || !(lineage.singleSourceEcho || lineage.singleSourceDependency)) return verdict;
   if (lineage.independentRootSources <= 0) return "UNVERIFIED";
   if (verdict === "VERIFIED") return "PARTIAL";
   return verdict;
 }
 
 export function analyzeSourceLineage(allSources, opts = {}) {
-  const sources = (allSources || []).filter((s) => s && s.url);
+  const sources = (allSources || []).filter((s) => s && s.url).map(enrichSource);
   const n = sources.length;
   const parent = Array.from({ length: n }, (_, i) => i);
   const find = (x) => {
@@ -1490,76 +1660,163 @@ export function analyzeSourceLineage(allSources, opts = {}) {
   };
 
   const kw = sources.map(lineageKeywords);
-  const quotes = sources.map((s) => quotedPhrases(`${s.title || ""} ${s.snippet || ""}`));
-  const attribs = sources.map((s) => primaryAttribution(s.snippet || s.title || ""));
-  const roots = sources.map((s) => rootDomain(s.domain || s.url));
-  const simThreshold = Number(opts.similarityThreshold ?? 0.42);
+  const meta = sources.map((s) => {
+    const text = `${s.title || ""} ${s.snippet || ""}`;
+    const dom = rootDomain(s.rootDomain || s.domain || s.url);
+    const canon = s.canonicalUrl || canonicalUrl(s.url) || s.url;
+    const citedCanon = new Set((s.citedUrls || []).map(canonicalUrl).filter((c) => c && c !== canon));
+    const citedRoots = new Set((s.citedUrls || []).map((u) => rootDomain(u)).filter((r) => r && r !== dom));
+    return {
+      s,
+      dom,
+      canon,
+      citedCanon,
+      citedRoots,
+      tokens: lineageWordTokens(text),
+      content: lineageContentSet(text),
+      quotes: quotedPhrases(text, s.quotedStrings),
+      entities: lineageEntities(text),
+      docKeys: primaryDocumentKeys(s),
+      attrib: primaryAttribution(text),
+      publishedAt: normalizePublishedAt(s.publishedAt),
+      cat: sourceCategory(dom),
+      rep: domainReputation(dom),
+    };
+  });
 
+  const simThreshold = Number(opts.similarityThreshold ?? 0.35);
   for (let i = 0; i < n; i++) {
+    const a = meta[i];
     for (let j = i + 1; j < n; j++) {
+      const b = meta[j];
       let linked = false;
-      if (roots[i] && roots[i] === roots[j]) linked = true;
-      if (!linked && jaccardSimilarity(kw[i], kw[j]) >= simThreshold) linked = true;
-      if (!linked && quotes[i].size) {
-        for (const q of quotes[i]) if (quotes[j].has(q)) { linked = true; break; }
+      // Rule 1: same canonical/original URL, same root domain, or a cited URL/domain
+      // that matches the other source.
+      if (a.canon === b.canon) linked = true;
+      if (!linked && a.dom && a.dom === b.dom) linked = true;
+      if (!linked && (a.citedCanon.has(b.canon) || b.citedCanon.has(a.canon))) linked = true;
+      if (!linked && (a.citedRoots.has(b.dom) || b.citedRoots.has(a.dom))) linked = true;
+      // Rule 3: same named primary document / report / talk / press release title.
+      if (!linked && a.docKeys.size && b.docKeys.size && setsIntersect(a.docKeys, b.docKeys)) linked = true;
+      // Same primary attribution ("according to X") links when it is a named origin.
+      if (!linked && a.attrib && a.attrib === b.attrib) linked = true;
+      if (!linked) {
+        // Rule 2: quote/n-gram overlap (6+ consecutive words or >35% snippet Jaccard)
+        // plus same named entity/claim.
+        const entityOrClaim = setsIntersect(a.entities, b.entities) || intersectionCount(a.content, b.content) >= 2;
+        const ngram = hasSharedWordRun(a.tokens, b.tokens, 6);
+        const jac = jaccardSimilarity(a.content, b.content);
+        const kwJac = jaccardSimilarity(kw[i], kw[j]);
+        if (entityOrClaim && (ngram || jac > simThreshold || kwJac >= 0.42)) linked = true;
+        if (!linked && a.quotes.size && setsIntersect(a.quotes, b.quotes)) linked = true;
       }
-      if (!linked && attribs[i] && attribs[i] === attribs[j]) linked = true;
       if (linked) union(i, j);
     }
+  }
+
+  // Optional LLM tie-breaker: opts.llmLinks holds URL pairs the model judged to be
+  // the same origin. Deterministic rules above always run first.
+  for (const pair of opts.llmLinks || []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const ia = meta.findIndex((m) => m.canon === canonicalUrl(pair[0]) || m.s.url === pair[0]);
+    const ib = meta.findIndex((m) => m.canon === canonicalUrl(pair[1]) || m.s.url === pair[1]);
+    if (ia >= 0 && ib >= 0 && ia !== ib) union(ia, ib);
   }
 
   const groups = new Map();
   for (let i = 0; i < n; i++) {
     const r = find(i);
     if (!groups.has(r)) groups.set(r, []);
-    groups.get(r).push(sources[i]);
+    groups.get(r).push(i);
   }
 
   const supportByUrl = opts.supportByUrl instanceof Map ? opts.supportByUrl : null;
   const categoryRank = { official: 4, peer_reviewed: 3, independent_reporting: 2, other: 1 };
+  const rankCmp = (a, b) =>
+    (categoryRank[b.cat] - categoryRank[a.cat]) || (b.rep - a.rep) || String(a.s.url || "").localeCompare(String(b.s.url || ""));
+
   const clusters = [...groups.values()]
-    .map((members) => {
-      const scored = members.map((s) => {
-        const dom = rootDomain(s.domain || s.url);
-        return { s, dom, cat: sourceCategory(dom), rep: domainReputation(dom) };
-      });
-      scored.sort((a, b) => (categoryRank[b.cat] - categoryRank[a.cat]) || (b.rep - a.rep));
-      const root = scored[0];
-      const derivatives = members.filter((s) => s !== root.s);
+    .map((idxs) => {
+      const members = idxs.map((i) => meta[i]);
+      const dated = members.filter((m) => m.publishedAt && !Number.isNaN(Date.parse(m.publishedAt)));
+      let root;
+      let rootBasis;
+      if (dated.length) {
+        // Rule 4a: timestamps exist -> earliest source is rootOrigin; later rewrites are derivatives.
+        const minTime = Math.min(...dated.map((m) => Date.parse(m.publishedAt)));
+        const earliest = dated.filter((m) => Date.parse(m.publishedAt) === minTime).sort(rankCmp);
+        root = earliest[0];
+        rootBasis = "earliest_timestamp";
+      } else {
+        // Rule 4b: no timestamps -> prefer the cited primary URL/domain; else highest-trust source.
+        const citedByOthers = members.filter((m) =>
+          members.some((o) => o !== m && (o.citedCanon.has(m.canon) || (m.dom && o.citedRoots.has(m.dom))))
+        );
+        const pool = citedByOthers.length ? citedByOthers : [...members];
+        pool.sort(rankCmp);
+        root = pool[0];
+        rootBasis = citedByOthers.length ? "cited_primary_url" : "trust_rank";
+      }
+      const derivatives = members.filter((m) => m !== root).sort(rankCmp);
       const supported = supportByUrl
-        ? members.some((s) => supportByUrl.get(s.url) === true)
+        ? members.some((m) => supportByUrl.get(m.s.url) === true)
         : null;
+      const primaryEvidence = root.cat === "official" || root.cat === "peer_reviewed";
+      const dates = members.map((m) => m.publishedAt).filter((d) => d && !Number.isNaN(Date.parse(d))).map((d) => new Date(d).toISOString()).sort();
       return {
         rootClaimOrSource: String(root.s.title || root.s.url || "").slice(0, 200),
         rootUrl: root.s.url || "",
         rootDomain: root.dom || "",
-        sources: derivatives.map((s) => ({
-          title: String(s.title || s.url || "").slice(0, 200),
-          url: s.url || "",
-          domain: rootDomain(s.domain || s.url) || "",
+        rootTitle: String(root.s.title || root.s.url || "").slice(0, 200),
+        rootPublishedAt: root.publishedAt || "",
+        rootOrigin: true,
+        rootRole: "root",
+        rootBasis,
+        rootHasPrimaryEvidence: primaryEvidence,
+        hasPrimaryEvidence: primaryEvidence,
+        earliestPublishedAt: dates[0] || "",
+        latestPublishedAt: dates[dates.length - 1] || "",
+        clusterSize: members.length,
+        sources: derivatives.map((m) => ({
+          title: String(m.s.title || m.s.url || "").slice(0, 200),
+          url: m.s.url || "",
+          domain: m.dom || "",
+          rootDomain: m.dom || "",
+          canonicalUrl: m.canon,
+          publishedAt: m.publishedAt || "",
+          role: "derivative",
+          rootOrigin: false,
         })),
         independent: LINEAGE_INDEPENDENT_CATEGORIES.has(root.cat),
         supported,
         _members: members,
+        _root: root,
       };
     })
-    .sort((a, b) => b._members.length - a._members.length);
+    .sort((a, b) => (b._members.length - a._members.length) || String(a.rootUrl).localeCompare(String(b.rootUrl)));
 
   const totalSources = n;
-  const distinctDomains = new Set(roots.filter(Boolean)).size;
+  const distinctDomains = new Set(meta.map((m) => m.dom).filter(Boolean)).size;
   const independentRootSources = clusters.filter((c) => c.independent).length;
-  const dependencyRatio =
-    totalSources > 0 ? Math.round((1 - independentRootSources / totalSources) * 100) / 100 : 0;
-  const singleSourceDependency = totalSources > 0 && independentRootSources <= 1;
+  const dependencyRatio = totalSources > 0
+    ? Math.max(0, Math.min(1, 1 - independentRootSources / Math.max(1, totalSources)))
+    : 0;
+  const singleSourceEcho = totalSources > 0 && independentRootSources <= 1;
+  const singleSourceDependency = singleSourceEcho;
   const mainCluster = clusters[0];
   const repeatCount = mainCluster ? mainCluster._members.length : totalSources;
+  const rootLabel = mainCluster
+    ? `${mainCluster.rootTitle || mainCluster.rootUrl} — ${mainCluster.rootDomain || "unknown"}`
+    : "unknown";
 
   let dependencyWarning = "";
   let editorGuidance = "";
-  if (singleSourceDependency) {
-    const originLabel = clusters.length === 1 ? "1 original claim" : `${clusters.length} origin clusters`;
-    dependencyWarning = `Single-Source Dependency — ${repeatCount} sources repeat ${originLabel}`;
-    editorGuidance = `HOLD — ${repeatCount} source(s) across ${distinctDomains} domain(s) all repeat ${originLabel}. Seek a primary document or independent second source.`;
+  if (singleSourceEcho) {
+    dependencyWarning = `Single-Source Echo: ${totalSources} sources across ${distinctDomains} domains trace to 1 origin (root: ${rootLabel})`;
+    const rootHasPrimary = Boolean(mainCluster?.rootHasPrimaryEvidence);
+    editorGuidance = rootHasPrimary
+      ? `HOLD — ${totalSources} source(s) across ${distinctDomains} domain(s) trace to ${rootLabel}. Seek an independent second source before publishing. Verdict is capped at PARTIAL.`
+      : `HOLD — ${totalSources} source(s) across ${distinctDomains} domain(s) trace to ${rootLabel}, which has no primary evidence. Seek a primary document or independent second source. Verdict is capped at UNVERIFIED.`;
   }
 
   return {
@@ -1567,10 +1824,11 @@ export function analyzeSourceLineage(allSources, opts = {}) {
     distinctDomains,
     independentRootSources,
     dependencyRatio,
+    singleSourceEcho,
     singleSourceDependency,
     dependencyWarning,
     editorGuidance,
-    lineageClusters: clusters.map(({ _members, supported, ...pub }) => pub),
+    lineageClusters: clusters.map(({ _members, _root, supported, ...pub }) => pub),
     clusters,
   };
 }
@@ -1773,12 +2031,18 @@ async function handleClaimCheck(payload, emit, signal) {
       if (rawStance === "supports" || rawStance === "contradicts" || rawStance === "neutral") stance = rawStance;
       if (typeof ai.explanation === "string" && ai.explanation.trim()) explanation = ai.explanation.trim().slice(0, 240);
     }
+    const enriched = enrichSource(s);
     return {
-      title: s.title || s.url,
-      url: s.url,
-      domain: s.domain || rootDomain(s.url),
-      rootDomain: rootDomain(s.domain || s.url),
-      snippet: String(s.snippet || "").slice(0, 320),
+      title: enriched.title || enriched.url,
+      url: enriched.url,
+      domain: enriched.domain || rootDomain(enriched.url),
+      rootDomain: enriched.rootDomain || rootDomain(enriched.domain || enriched.url),
+      snippet: String(enriched.snippet || "").slice(0, 320),
+      canonicalUrl: enriched.canonicalUrl,
+      publishedAt: enriched.publishedAt,
+      citedUrls: enriched.citedUrls,
+      outboundLinks: enriched.outboundLinks,
+      quotedStrings: enriched.quotedStrings,
       stance,
       explanation,
     };
@@ -1876,6 +2140,7 @@ async function handleClaimCheck(payload, emit, signal) {
       distinctDomains: lineage.distinctDomains,
       independentRootSources: lineage.independentRootSources,
       dependencyRatio: lineage.dependencyRatio,
+      singleSourceEcho: lineage.singleSourceEcho,
       singleSourceDependency: lineage.singleSourceDependency,
     },
     lineageClusters: lineage.lineageClusters,
@@ -1883,6 +2148,7 @@ async function handleClaimCheck(payload, emit, signal) {
     distinctDomains: lineage.distinctDomains,
     independentRootSources: lineage.independentRootSources,
     dependencyRatio: lineage.dependencyRatio,
+    singleSourceEcho: lineage.singleSourceEcho,
     singleSourceDependency: lineage.singleSourceDependency,
     dependencyWarning: lineage.dependencyWarning,
     editorGuidance: lineage.editorGuidance,
