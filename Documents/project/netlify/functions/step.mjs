@@ -776,7 +776,8 @@ async function handlePlan(payload, emit, signal) {
     { role: "user", content: question },
   ];
 
-  const { text, usage } = await streamQwen(messages, { thinking: false, deepThinking, max_tokens: 600, temperature: 0.4, agent: "planner", emit, signal }, emit, signal);
+  if (deepThinking) emit("trace", { agent: "planner", text: "High-quality doc mode ON: deeper planning, extra sources, senior-level report and Office pack." });
+  const { text, usage } = await streamQwen(messages, { thinking: false, deepThinking, max_tokens: deepThinking ? 900 : 600, temperature: 0.4, agent: "planner", emit, signal }, emit, signal);
   const plannerLatencyMs = Date.now() - pStart;
 
   const parsed = parseJSON(text) || {};
@@ -835,10 +836,15 @@ async function handleResearch(payload, emit, signal) {
   emit("agent_status", { agent: agentName, status: "running" });
   emit("search_start", { agent: agentName, query: sub.query || `${a0.query} | ${a1.query}` });
 
+  const highQuality = deepThinking;
+  const maxLinksPerQuery = highQuality ? 4 : 3;
+  const maxResearchSources = highQuality ? 5 : 3;
+  const snippetLimit = highQuality ? 700 : 400;
+
   // Web fetches first, no LLM. Run both angle searches in parallel.
   const [res0, res1] = await Promise.all([
-    searchWeb(a0.query, { signal, emit, agent: agentName, maxLinks: 3, maxImages: 2 }),
-    searchWeb(a1.query, { signal, emit, agent: agentName, maxLinks: 3, maxImages: 2 }),
+    searchWeb(a0.query, { signal, emit, agent: agentName, maxLinks: maxLinksPerQuery, maxImages: 2 }),
+    searchWeb(a1.query, { signal, emit, agent: agentName, maxLinks: maxLinksPerQuery, maxImages: 2 }),
   ]);
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
@@ -846,7 +852,7 @@ async function handleResearch(payload, emit, signal) {
   const searchResults = [];
   for (const r of [...res0.sources, ...res1.sources]) {
     if (!seenUrls.has(r.url)) { seenUrls.add(r.url); searchResults.push(r); }
-    if (searchResults.length >= 3) break;
+    if (searchResults.length >= maxResearchSources) break;
   }
   const seenImgs = new Set();
   const compactImages = [];
@@ -861,7 +867,7 @@ async function handleResearch(payload, emit, signal) {
   if (compactImages.length > 0) emit("image_results", { agent: agentName, images: compactImages, angleType: "mixed" });
 
   const searchContext = searchResults.length > 0
-    ? searchResults.map((r, i) => `[${i + 1}] ${r.title}: ${String(r.snippet || "").slice(0, 400)} (${r.url}) [${r.domain}]`).join("\n")
+    ? searchResults.map((r, i) => `[${i + 1}] ${r.title}: ${String(r.snippet || "").slice(0, snippetLimit)} (${r.url}) [${r.domain}]`).join("\n")
     : "No search results found.";
 
   emit("trace", { agent: agentName, text: `Found ${searchResults.length} sources, ${compactImages.length} images` });
@@ -872,10 +878,15 @@ async function handleResearch(payload, emit, signal) {
   try {
     const out = await streamQwen(
       [
-        { role: "system", content: "You are a Researcher agent covering one mainstream and one counter angle. Analyze the compact search results and provide concise structured findings (bullet points, key facts, caveats) for each angle. Cite sources by domain. Note conflicts or low diversity. Do not fabricate URLs. Base findings ONLY on provided results." },
-        { role: "user", content: `Main question: ${question}\nAngles:\n1. [MAINSTREAM] ${a0.query}\n2. [COUNTER] ${a1.query}\n\nSearch results (max 3, 400 chars each):\n${searchContext}` },
+        {
+          role: "system",
+          content: highQuality
+            ? "You are a senior Researcher agent covering one mainstream and one counter angle. Analyze every provided search result and write detailed structured notes for a decision-grade report. Include concrete facts, numbers, dates, names, mechanisms, and caveats for each angle. Cite sources by domain and URL. Note conflicts, evidence quality, and source-independence limits. Do not fabricate facts or URLs. Base findings ONLY on provided results."
+            : "You are a Researcher agent covering one mainstream and one counter angle. Analyze the compact search results and provide concise structured findings (bullet points, key facts, caveats) for each angle. Cite sources by domain. Note conflicts or low diversity. Do not fabricate URLs. Base findings ONLY on provided results.",
+        },
+        { role: "user", content: `Main question: ${question}\nAngles:\n1. [MAINSTREAM] ${a0.query}\n2. [COUNTER] ${a1.query}\n\nSearch results (max ${maxResearchSources}, ${snippetLimit} chars each):\n${searchContext}` },
       ],
-      { thinking: false, deepThinking, max_tokens: 450, temperature: 0.4, agent: agentName, emit, signal },
+      { thinking: false, deepThinking, max_tokens: highQuality ? 900 : 450, temperature: 0.4, agent: agentName, emit, signal },
       emit,
       signal
     );
@@ -917,22 +928,32 @@ const DOC_ARCH_SYSTEM = `You are a consulting document architect. Using ONLY the
 {"bottomLine":"two sentences, bottom line up front","keyTakeaways":["short takeaway"],"matrix":[{"initiativeOrClaim":"...","effort":"LOW|MED|HIGH","impact":"LOW|MED|HIGH","confidence":0,"owner":"...","priority":"P1|P2|P3","nextStep":"..."}],"riskRegister":[{"risk":"...","likelihood":"LOW|MED|HIGH","severity":"LOW|MED|HIGH","mitigation":"..."}],"recommendations":[{"title":"...","rationale":"...","priority":"HIGH|MEDIUM|LOW","nextSteps":["..."]}]}
 Rules: use BLUF and MECE thinking. Do not invent facts, numbers, or URLs. Every item must come from the provided findings. Max 5 matrix rows, 5 risks, 4 recommendations, 4 takeaways. Keep each text field short.`;
 
+const DOC_ARCH_SYSTEM_HQ = `You are a senior partner-level consulting document architect writing for an executive and board audience. Using ONLY the research findings provided, return ONLY valid JSON (no markdown, no prose) with this exact shape:
+{"bottomLine":"3-4 sentences, bottom line up front with the strongest verified evidence and the key caveat","keyTakeaways":["specific, evidence-backed takeaway with numbers or names when present"],"matrix":[{"initiativeOrClaim":"...","effort":"LOW|MED|HIGH","impact":"LOW|MED|HIGH","confidence":0,"owner":"...","priority":"P1|P2|P3","nextStep":"..."}],"riskRegister":[{"risk":"...","likelihood":"LOW|MED|HIGH","severity":"LOW|MED|HIGH","mitigation":"..."}],"recommendations":[{"title":"...","rationale":"...","priority":"HIGH|MEDIUM|LOW","nextSteps":["..."]}]}
+Rules: use BLUF and MECE thinking. Do not invent facts, numbers, or URLs. Every item must come from the provided findings. Make every takeaway, risk, and recommendation specific, decision-useful, and tied to the evidence. Include the strongest counter-evidence and source limitations. Max 6 matrix rows, 6 risks, 5 recommendations, 6 takeaways.`;
+
 async function buildOfficeExtras({ question, researchResults, verificationData, claimVerification, isPartial, deepThinking, emit, signal }) {
   const startedAt = Date.now();
+  const highQuality = !!deepThinking;
   const statusByIndex = new Map((claimVerification?.byResult || []).map((v) => [v.index, v.status]));
+  const digestLimit = highQuality ? 1800 : 700;
   const digest = researchResults
-    .map((r, i) => `Finding ${i + 1} [${statusByIndex.get(r.index) || "UNVERIFIED"}] ${r.subtask}\n${String(r.content || "").slice(0, 700)}\nSources: ${(r.sources || []).map((s) => s.domain).join(", ") || "none"}`)
+    .map(
+      (r, i) =>
+        `Finding ${i + 1} [${statusByIndex.get(r.index) || "UNVERIFIED"}] ${r.subtask}\n${String(r.content || "").slice(0, digestLimit)}\nSources: ${(r.sources || []).map((s) => `${s.domain} (${s.url})`).join(", ") || "none"}`
+    )
     .join("\n\n");
   const messages = [
-    { role: "system", content: DOC_ARCH_SYSTEM },
+    { role: "system", content: highQuality ? DOC_ARCH_SYSTEM_HQ : DOC_ARCH_SYSTEM },
     {
       role: "user",
       content: `Question: ${question}\nTrust Score: ${verificationData.score}/100\nSource Diversity: ${verificationData.sourceDiversityScore}/100 (${verificationData.domains.join(", ")})\nEcho chamber: ${verificationData.echoChamber}\n${isPartial ? "PARTIAL RUN: some researchers failed, so data is incomplete.\n" : ""}\nFindings:\n${digest}`,
     },
   ];
-  const opts = { thinking: false, deepThinking: !!deepThinking, max_tokens: 1200, agent: "document_architect", emit, signal };
+  const archMaxTokens = highQuality ? 2200 : 1200;
+  const opts = { thinking: false, deepThinking: highQuality, max_tokens: archMaxTokens, agent: "document_architect", emit, signal };
   try {
-    emit("trace", { agent: "system", text: "Document Architect: building the executive Office package..." });
+    emit("trace", { agent: "system", text: highQuality ? "Document Architect: building the senior-level Office package..." : "Document Architect: building the executive Office package..." });
     const out = await completeJSON(messages, opts);
     let usage = out.usage || {};
     let extras = parseOfficeExtras(parseJSON(out.content));
@@ -944,7 +965,7 @@ async function buildOfficeExtras({ question, researchResults, verificationData, 
           { role: "assistant", content: String(out.content || "").slice(0, 4000) },
           { role: "user", content: "Fix the JSON to match the schema exactly. Do not add new facts. Return ONLY the JSON object." },
         ],
-        { ...opts, max_tokens: 1200 }
+        { ...opts, max_tokens: archMaxTokens }
       );
       extras = parseOfficeExtras(parseJSON(repair.content));
       usage = repair.usage || usage;
@@ -1039,10 +1060,13 @@ async function handleSynthesize(payload, emit, signal) {
   emit("agent_status", { agent: "verifier", status: "done" });
 
   const partialNote = isPartial ? "\n\nNOTE: This is a PARTIAL run — some researchers failed. Base the report only on available findings and mark overall confidence as PARTIAL where appropriate." : "";
+  const synthSystemPrompt = deepThinking
+    ? "You are a senior research director writing a decision-grade report for an executive audience. Merge ALL research outputs into a rigorous, complete Markdown report. Preserve concrete facts, numbers, dates, names, mechanisms, and source domains from the findings; do not drop material evidence. Use this structure: 1) Executive Summary (bottom line up front), 2) Key Findings by theme, each with a verification badge (✅ VERIFIED = 2+ independent domains support it, ⚠️ PARTIAL = 1 source supports it, sources conflict, or single-source dependency, ❌ UNVERIFIED = no cited support), 3) Evidence & Source Independence (total sources, distinct domains, independent root sources, dependency ratio; call out single-source dependency if present), 4) Tradeoffs & Risks, 5) Methodology & Limitations, 6) Open Questions, 7) Suggested Next Steps. Use clear headings, short paragraphs, and tables where useful. Never mark a claim VERIFIED if the cited source does not support it or if independent root sources <= 1. Include a 'Source Diversity' note." + (isPartial ? " Mark the report as PARTIAL where data is missing." : "")
+    : "You are the Synthesizer agent. Merge the research outputs into a well-structured Markdown report. For each key claim, add a verification badge: ✅ VERIFIED (2+ cited domains support the claim), ⚠️ PARTIAL (1 cited source supports it or sources conflict), or ❌ UNVERIFIED (no cited source, or the cited source does not support it). Never mark a claim VERIFIED if the cited source does not support it. Include a 'Source Diversity' note. Format: Executive Summary, Key Findings by theme (with badges), Tradeoffs/Caveats, Suggested Next Steps." + (isPartial ? " Mark the report as PARTIAL where data is missing." : "");
   const synthMessages = [
     {
       role: "system",
-      content: "You are the Synthesizer agent. Merge the research outputs into a well-structured Markdown report. For each key claim, add a verification badge: ✅ VERIFIED (2+ cited domains support the claim), ⚠️ PARTIAL (1 cited source supports it or sources conflict), or ❌ UNVERIFIED (no cited source, or the cited source does not support it). Never mark a claim VERIFIED if the cited source does not support it. Include a 'Source Diversity' note. Format: Executive Summary, Key Findings by theme (with badges), Tradeoffs/Caveats, Suggested Next Steps." + (isPartial ? " Mark the report as PARTIAL where data is missing." : ""),
+      content: synthSystemPrompt,
     },
     {
       role: "user",
@@ -1065,7 +1089,7 @@ async function handleSynthesize(payload, emit, signal) {
     return { extras: null, usage: {}, latencyMs: 0, ok: false };
   });
 
-  const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: 750, temperature: 0.4, agent: "synthesizer", emit, signal }, emit, signal);
+  const synthOut = await streamQwen(synthMessages, { thinking: false, deepThinking, max_tokens: deepThinking ? 2200 : 750, temperature: deepThinking ? 0.3 : 0.4, agent: "synthesizer", emit, signal }, emit, signal);
   const synthText = synthOut.text;
   const synthUsage = synthOut.usage || {};
   const synthLatencyMs = Date.now() - synStart;
@@ -1109,7 +1133,7 @@ async function handleSynthesize(payload, emit, signal) {
     question,
     generatedAt: new Date().toISOString(),
     model: MODEL,
-    summary: synthText.slice(0, 800),
+    summary: synthText.slice(0, deepThinking ? 5000 : 800),
     findings: researchResults.map((r, i) => ({
       heading: `Research ${i + 1}: ${r.subtask}`,
       body: r.content,
@@ -1127,6 +1151,7 @@ async function handleSynthesize(payload, emit, signal) {
       totalTokens,
       sourceDiversityScore: verificationData.sourceDiversityScore,
       partial: isPartial,
+      highQuality: deepThinking,
       ...lineageMetrics,
     },
   };
@@ -1148,7 +1173,7 @@ async function handleSynthesize(payload, emit, signal) {
   officeDoc.lineage = { ...lineageMetrics };
   officeDoc.lineageClusters = lineageClusters;
   officeDoc.meta.model = MODEL;
-  officeDoc.metrics = { ...(officeDoc.metrics || {}), totalLatencyMs, totalTokens, perAgentLatencyMs, domains: verificationData.domains, model: MODEL, ...lineageMetrics };
+  officeDoc.metrics = { ...(officeDoc.metrics || {}), totalLatencyMs, totalTokens, perAgentLatencyMs, domains: verificationData.domains, model: MODEL, highQuality: deepThinking, ...lineageMetrics };
   emit("trace", { agent: "system", text: `Office package ready: ${officeDoc.findings.length} findings, ${officeDoc.sources.length} sources, ${officeDoc.matrix.length} matrix rows, ${officeDoc.riskRegister.length} risks (${docArch.ok ? "model extras" : "deterministic fallback"}).` });
   emit("office_doc", officeDoc);
 
@@ -1167,6 +1192,7 @@ async function handleSynthesize(payload, emit, signal) {
     sourceDiversity: verificationData.diversity,
     echoChamber: verificationData.echoChamber,
     partial: isPartial,
+    highQuality: deepThinking,
   });
 
   emit("done", { final: true, report: synthText, trustScore: verificationData.score, partial: isPartial });

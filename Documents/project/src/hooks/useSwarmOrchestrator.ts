@@ -287,7 +287,7 @@ export function useSwarmOrchestrator() {
       const planRes = await fetch(API_URL, {
         method: "POST",
         headers: apiHeaders(),
-                  body: JSON.stringify({ action: "plan", payload: { question: question.trim(), deepThinking: false } }),
+                  body: JSON.stringify({ action: "plan", payload: { question: question.trim(), deepThinking } }),
         signal,
       });
       if (!planRes.ok) throw new Error(await readError(planRes, `Plan failed (${planRes.status})`));
@@ -314,7 +314,7 @@ export function useSwarmOrchestrator() {
           const res = await fetch(API_URL, {
             method: "POST",
             headers: apiHeaders(),
-            body: JSON.stringify({ action: "research", payload: { question: question.trim(), subtask, angles: subtask.angles, deepThinking: false } }),
+            body: JSON.stringify({ action: "research", payload: { question: question.trim(), subtask, angles: subtask.angles, deepThinking } }),
             signal,
           });
           if (!res.ok) throw new Error(await readError(res, `Research failed (${res.status})`));

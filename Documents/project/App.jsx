@@ -318,7 +318,7 @@ export default function App() {
               }}
               disabled={mode === "claim"}
               aria-pressed={deepThinking}
-              title="Use deeper thinking only for the final synthesis and Office document step, not for the researchers"
+              title="High-quality doc mode: deeper thinking for all agents, more sources and evidence, and a fuller senior-level report and Office pack"
               style={{
                 background: deepThinking ? "rgba(168,85,247,0.18)" : "rgba(10,16,28,0.7)",
                 color: mode === "claim" ? "#475569" : deepThinking ? "#c084fc" : "#94a3b8",

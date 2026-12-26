@@ -131,8 +131,9 @@ const MetricsSchema = z
     singleSourceDependency: z.coerce.boolean().catch(false),
     dependencyWarning: str.default(""),
     editorGuidance: str.default(""),
+    highQuality: z.coerce.boolean().catch(false),
   })
-  .catch({ totalLatencyMs: 0, totalTokens: 0, perAgentLatencyMs: {}, domains: [], model: "" });
+  .catch({ totalLatencyMs: 0, totalTokens: 0, perAgentLatencyMs: {}, domains: [], model: "", highQuality: false });
 
 export const OfficeDocSchema = z.object({
   meta: z
@@ -419,25 +420,29 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
   const allImages = Array.isArray(doc.images) ? doc.images : [];
   const model = String(doc.model || "");
   const metrics = doc.metrics || {};
+  const hq = Boolean(metrics.highQuality || doc.highQuality || opts.highQuality);
+  const detailLimit = hq ? 16000 : 4000;
+  const snippetLimit = hq ? 700 : 400;
+  const evidenceLimit = hq ? 10 : 6;
 
   const sources = srcList.map((s, i) => ({
     id: `S${i + 1}`,
     title: String(s.title || s.url || "").slice(0, 200),
     url: safeHttpUrl(s.url),
     domain: String(s.domain || hostOf(s.url)),
-    snippet: String(s.snippet || "").slice(0, 400),
+    snippet: String(s.snippet || "").slice(0, snippetLimit),
     verification: VERDICTS.includes(s.verification) ? s.verification : "UNVERIFIED",
   }));
 
   const findings = (Array.isArray(doc.findings) ? doc.findings : []).map((f, i) => {
     const urls = (Array.isArray(f.sourceUrls) ? f.sourceUrls : []).map(safeHttpUrl).filter(Boolean);
-    const evidence = urls.slice(0, 6).map((u) => {
+    const evidence = urls.slice(0, evidenceLimit).map((u) => {
       const meta = srcByUrl.get(u) || {};
       return {
         title: String(meta.title || u).slice(0, 200),
         url: u,
         domain: String(meta.domain || hostOf(u)),
-        snippet: String(meta.snippet || "").slice(0, 400),
+        snippet: String(meta.snippet || "").slice(0, snippetLimit),
       };
     });
     const domains = new Set(evidence.map((e) => e.domain).filter(Boolean));
@@ -462,7 +467,7 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
     return {
       id: `F${i + 1}`,
       claim: String(f.heading || `Finding ${i + 1}`).slice(0, 200),
-      detail: String(f.body || "").slice(0, 4000),
+      detail: String(f.body || "").slice(0, detailLimit),
       status,
       impact,
       evidence,
@@ -536,8 +541,8 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
       classification: "INTERNAL",
     },
     executiveSummary: {
-      bottomLine: String(doc.summary || "").slice(0, 800),
-      keyTakeaways: findings.slice(0, 5).map((f) => `[${f.status}] ${f.claim}`),
+      bottomLine: String(doc.summary || "").slice(0, hq ? 2500 : 800),
+      keyTakeaways: findings.slice(0, hq ? 8 : 5).map((f) => `[${f.status}] ${f.claim}`),
       confidenceScore: confidence,
       sourceDiversityScore: diversity,
       verdict: majorityVerdict(findings),
@@ -554,6 +559,7 @@ export function officeDocFromResearchDocument(researchDoc, opts = {}) {
       perAgentLatencyMs: opts.perAgentLatencyMs || {},
       domains: opts.domains || [...new Set(sources.map((s) => s.domain).filter(Boolean))],
       model,
+      highQuality: hq,
       ...lineageData.lineage,
     },
   });

@@ -126,6 +126,7 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
   wb.created = new Date();
   const warn = officeWarning(doc);
   const es = doc.executiveSummary;
+  const hq = Boolean((doc.metrics as any)?.highQuality);
 
   // 1. Executive Summary
   const s1 = wb.addWorksheet("Executive Summary");
@@ -203,7 +204,7 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
       statusConfidence[f.status] || 25,
       (f.evidence || []).length,
       "",
-      cleanText(f.detail, 1200),
+      cleanText(f.detail, hq ? 8000 : 1200),
     ]);
     paint(r.getCell(2), STATUS_FILL[f.status]);
     paint(r.getCell(3), LEVEL_FILL[f.impact]);
@@ -234,7 +235,7 @@ export async function buildExcelPackage(input: OfficeDoc): Promise<Blob> {
       .filter((f) => (f.evidence || []).some((e) => safeHttpUrl(e.url) === safeHttpUrl(s.url)))
       .map((f) => f.id)
       .join(", ");
-    const r = s3.addRow([s.id, cleanText(s.title, 200), s.domain, s.verification, cleanText(s.snippet, 400), "", usedBy]);
+    const r = s3.addRow([s.id, cleanText(s.title, 200), s.domain, s.verification, cleanText(s.snippet, hq ? 800 : 400), "", usedBy]);
     paint(r.getCell(4), STATUS_FILL[s.verification]);
     r.getCell(5).alignment = { wrapText: true, vertical: "top" };
     linkCell(r.getCell(6), s.url, safeHttpUrl(s.url));
@@ -416,6 +417,7 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
   const doc = normalizeOfficeDoc(input);
   const es = doc.executiveSummary;
   const warn = officeWarning(doc);
+  const hq = Boolean((doc.metrics as any)?.highQuality);
   const children: any[] = [];
 
   const footer = new Footer({
@@ -530,7 +532,7 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
 
   // Executive summary (BLUF)
   children.push(new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun({ text: "1. Executive Summary — Bottom Line Up Front", color: BRAND.navy })] }));
-  children.push(new Paragraph({ spacing: { after: 120 }, children: [new TextRun({ text: cleanText(es.bottomLine || "No summary was generated.", 1800), size: 22 })] }));
+  children.push(new Paragraph({ spacing: { after: 120 }, children: [new TextRun({ text: cleanText(es.bottomLine || "No summary was generated.", hq ? 4000 : 1800), size: 22 })] }));
   children.push(
     new Paragraph({
       spacing: { after: 100 },
@@ -580,8 +582,8 @@ export async function buildWordMemo(input: OfficeDoc, opts: { withImages?: boole
         children: [new TextRun({ text: `${f.id} · ${f.claim} `, color: BRAND.navy }), badgeRun(f.status)],
       })
     );
-    const paragraphs = cleanText(f.detail, 2500).split(/\n+/).filter((p) => p.trim());
-    for (const p of paragraphs.slice(0, 8)) {
+    const paragraphs = cleanText(f.detail, hq ? 12000 : 2500).split(/\n+/).filter((p) => p.trim());
+    for (const p of paragraphs.slice(0, hq ? 24 : 8)) {
       children.push(new Paragraph({ spacing: { after: 60 }, children: [new TextRun({ text: p.trim(), size: 21 })] }));
     }
     for (const ev of f.evidence || []) {
